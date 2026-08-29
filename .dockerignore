@@ -1,0 +1,13 @@
+# Contexto de build: excluir lo que no debe entrar en la imagen.
+.git
+.gitignore
+.dockerignore
+.venv
+__pycache__
+*.py[oc]
+*.egg-info
+build/
+dist/
+.env
+.env.*
+.python-version

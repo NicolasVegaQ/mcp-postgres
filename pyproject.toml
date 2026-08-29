@@ -1,0 +1,24 @@
+[project]
+name = "mcp-lab"
+version = "0.1.0"
+description = "Servidor MCP (streamable-http) para probar desde ChatGPT desplegado en Dokploy/Traefik."
+readme = "README.md"
+authors = [
+    { name = "NicolasVegaQ", email = "venico222211@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp[cli]>=1.0,<2",
+]
+
+[project.scripts]
+mcp-lab = "server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+# Estructura plana: módulos sueltos en la raíz del proyecto (sin paquete src/).
+[tool.setuptools]
+py-modules = ["server", "data"]
+
