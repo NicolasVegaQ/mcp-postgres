@@ -25,10 +25,10 @@ USER mcp
 
 # Puerto interno usado por el transporte streamable-http.
 # Es documental: NO se publica al host (Dokploy/Traefik enruta hacia él).
-EXPOSE 8000
+EXPOSE 8020
 
 # Healthcheck: consulta el endpoint seguro /health (solo devuelve {"status":"ok"}).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8020 /health', timeout=3)" || exit 1
 
 CMD ["python", "-m", "server"]
