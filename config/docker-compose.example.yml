@@ -1,0 +1,32 @@
+services:
+  mcp-postgres:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8000"
+      MCP_TRANSPORT: "streamable-http"
+      MCP_ALLOWED_HOSTS: "mcp-postgres,localhost,127.0.0.1"
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+  mcpo:
+    image: ghcr.io/open-webui/mcpo:latest
+    restart: unless-stopped
+    depends_on:
+      mcp-postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8000"
+    volumes:
+      - ./mcpo.example.json:/app/config.json:ro
+    command: ["--port", "8000", "--config", "/app/config.json", "--hot-reload"]

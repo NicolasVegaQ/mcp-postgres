@@ -1,7 +1,7 @@
 [project]
-name = "mcp-lab"
-version = "0.1.0"
-description = "Servidor MCP (streamable-http) para probar desde ChatGPT desplegado en Dokploy/Traefik."
+name = "mcp-postgres"
+version = "0.2.0"
+description = "Servidor MCP (streamable-http / stdio) para PostgreSQL compatible con mcpo, Open WebUI y Dokploy/Traefik."
 readme = "README.md"
 authors = [
     { name = "NicolasVegaQ", email = "venico222211@gmail.com" }
@@ -9,16 +9,18 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "mcp[cli]>=1.0,<2",
+    "psycopg[binary]>=3.2,<4",
+    "psycopg-pool>=3.2,<4",
+    "python-dotenv>=1.0,<2",
 ]
 
 [project.scripts]
-mcp-lab = "server:main"
+mcp-postgres = "mcp_postgres.server:main"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-# Estructura plana: módulos sueltos en la raíz del proyecto (sin paquete src/).
-[tool.setuptools]
-py-modules = ["server", "data"]
+[tool.setuptools.packages.find]
+where = ["src"]
 

@@ -1,0 +1,176 @@
+"""Configuración centralizada desde variables de entorno (`.env`)."""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from urllib.parse import quote_plus
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+logger = logging.getLogger("mcp-postgres.config")
+
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_PORT = 8000
+DEFAULT_TRANSPORT = "streamable-http"
+DEFAULT_MAX_REQUEST_BODY_SIZE = 1024 * 1024  # 1 MiB
+
+DEFAULT_SCHEMA = "public"
+DEFAULT_MAX_ROWS = 100
+ABSOLUTE_MAX_ROWS = 1000
+DEFAULT_STATEMENT_TIMEOUT_MS = 15_000
+DEFAULT_LOCK_TIMEOUT_MS = 5_000
+DEFAULT_IDLE_IN_TX_TIMEOUT_MS = 30_000
+DEFAULT_CONNECT_TIMEOUT = 10
+
+
+def env_bool(name: str, default: bool) -> bool:
+    """Lee un booleano desde el entorno con fallback seguro."""
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    logger.warning("Valor booleano inválido para %s=%r; usando %s", name, raw, default)
+    return default
+
+
+def env_int(
+    name: str, default: int, *, minimum: int = 1, maximum: int | None = None
+) -> int:
+    """Lee un entero desde el entorno respetando límites mínimo y máximo."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Valor entero inválido para %s=%r; usando %d", name, raw, default)
+        return default
+    if value < minimum:
+        return minimum
+    if maximum is not None and value > maximum:
+        return maximum
+    return value
+
+
+def normalize_database_url(raw_url: str) -> str:
+    """Normaliza URLs estilo SQLAlchemy (`postgresql+psycopg://`) para `psycopg`."""
+    url = raw_url.strip()
+    for prefix in ("postgresql+psycopg://", "postgres+psycopg://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql://" + url[len(prefix) :]
+    return url
+
+
+@dataclass(frozen=True)
+class DbConfig:
+    """Configuración de conexión, pool y límites de seguridad de PostgreSQL."""
+
+    dsn: str
+    default_schema: str
+    read_only: bool
+    max_rows: int
+    statement_timeout_ms: int
+    lock_timeout_ms: int
+    idle_in_tx_timeout_ms: int
+    connect_timeout: int
+    pool_min_size: int
+    pool_max_size: int
+    sslmode: str | None
+
+    @classmethod
+    def from_env(cls) -> "DbConfig":
+        raw_url = os.getenv("DATABASE_URL", "").strip()
+        if raw_url:
+            dsn = normalize_database_url(raw_url)
+        else:
+            host = os.getenv("POSTGRES_HOST", "").strip()
+            if not host:
+                raise RuntimeError(
+                    "Falta configuración de base de datos: define DATABASE_URL o POSTGRES_HOST."
+                )
+            port = env_int("POSTGRES_PORT", 5432, minimum=1, maximum=65535)
+            dbname = os.getenv("POSTGRES_DB", "postgres").strip() or "postgres"
+            user = os.getenv("POSTGRES_USER", "postgres").strip() or "postgres"
+            password = os.getenv("POSTGRES_PASSWORD", "")
+            auth = (
+                f"{quote_plus(user)}:{quote_plus(password)}"
+                if password
+                else quote_plus(user)
+            )
+            dsn = f"postgresql://{auth}@{host}:{port}/{quote_plus(dbname)}"
+
+        default_schema = os.getenv("SCHEMA_NAME", DEFAULT_SCHEMA).strip() or DEFAULT_SCHEMA
+        sslmode = os.getenv("PG_SSLMODE", "").strip() or None
+
+        return cls(
+            dsn=dsn,
+            default_schema=default_schema,
+            read_only=env_bool("PG_READ_ONLY", True),
+            max_rows=env_int(
+                "PG_MAX_ROWS", DEFAULT_MAX_ROWS, minimum=1, maximum=ABSOLUTE_MAX_ROWS
+            ),
+            statement_timeout_ms=env_int(
+                "PG_STATEMENT_TIMEOUT_MS",
+                DEFAULT_STATEMENT_TIMEOUT_MS,
+                minimum=500,
+                maximum=120_000,
+            ),
+            lock_timeout_ms=env_int(
+                "PG_LOCK_TIMEOUT_MS", DEFAULT_LOCK_TIMEOUT_MS, minimum=500, maximum=30_000
+            ),
+            idle_in_tx_timeout_ms=env_int(
+                "PG_IDLE_IN_TX_TIMEOUT_MS",
+                DEFAULT_IDLE_IN_TX_TIMEOUT_MS,
+                minimum=1_000,
+                maximum=300_000,
+            ),
+            connect_timeout=env_int(
+                "PG_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT, minimum=2, maximum=60
+            ),
+            pool_min_size=env_int("PG_POOL_MIN_SIZE", 1, minimum=1, maximum=10),
+            pool_max_size=env_int("PG_POOL_MAX_SIZE", 5, minimum=1, maximum=20),
+            sslmode=sslmode,
+        )
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    """Configuración de transporte HTTP/stdio y seguridad del servidor MCP."""
+
+    host: str
+    port: int
+    transport: str
+    allowed_hosts: list[str]
+    log_level: str
+    max_request_body_size: int
+
+    @classmethod
+    def from_env(cls) -> "ServerConfig":
+        transport = os.getenv("MCP_TRANSPORT", DEFAULT_TRANSPORT).strip().lower()
+        if transport not in {"streamable-http", "stdio", "sse"}:
+            logger.warning(
+                "MCP_TRANSPORT=%r inválido; usando %s", transport, DEFAULT_TRANSPORT
+            )
+            transport = DEFAULT_TRANSPORT
+
+        allowed_hosts = [
+            h.strip()
+            for h in os.getenv("MCP_ALLOWED_HOSTS", "").split(",")
+            if h.strip()
+        ]
+
+        return cls(
+            host=os.getenv("MCP_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST,
+            port=env_int("MCP_PORT", DEFAULT_PORT, minimum=1, maximum=65535),
+            transport=transport,
+            allowed_hosts=allowed_hosts,
+            log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+            max_request_body_size=DEFAULT_MAX_REQUEST_BODY_SIZE,
+        )

@@ -1,128 +1,94 @@
-# mcp-lab
+# mcp-postgres
 
-Servidor **MCP** mínimo (transporte `streamable-http`) para probar MCP desde ChatGPT
-desplegado en **Dokploy/Traefik**. Construido con el SDK oficial de MCP en Python.
+Servidor **MCP** profesional para **PostgreSQL** (`mcp[cli]>=1.0,<2` con `FastMCP` + `psycopg` v3 + `psycopg_pool`), pensado para conectarse desde **`mcpo` (Open WebUI)**, clientes MCP (`streamable-http` / `stdio`) o desplegarse en **Docker / Dokploy / Traefik**.
 
-> **Nota sobre la versión del SDK:** se usa la rama **v1.x** del SDK (`mcp[cli]>=1.0,<2`),
-> que es la que mantiene la API `FastMCP` (`from mcp.server.fastmcp import FastMCP`).
-> En **mcp 2.x** `FastMCP` fue renombrado a `MCPServer` y su API cambió; por eso se fija
-> `mcp<2` para usar exactamente la API que describe este laboratorio.
+## Estructura del proyecto
 
-## Arquitectura
-
-```
-Internet
-   │ HTTPS :443
-   ▼
-Dokploy / Traefik
-   │ Docker network
-   ▼
-mcp-lab:8000   (escucha en 0.0.0.0 dentro del contenedor)
-   │
-   ├── /mcp    → protocolo MCP streamable-http (endpoint para ChatGPT)
-   └── /health → healthcheck seguro ({"status":"ok"})
-```
-
-```
-mcp-lab/
-├── pyproject.toml   # metadata + dependencias (mcp[cli]>=1.0,<2) + script mcp-lab
-├── server.py        # FastMCP: tools, /mcp, /health, env vars, seguridad
-├── data.py          # dataset falso de personas + notas en memoria (thread-safe)
-├── Dockerfile       # imagen Python 3.12-slim, usuario no-root
-├── .dockerignore
-├── .gitignore
-├── .env.example     # plantilla de variables de entorno
-└── README.md
+```text
+mcp_lab/
+├── src/mcp_postgres/
+│   ├── __init__.py       # Versión del paquete
+│   ├── __main__.py       # Punto de entrada: python -m mcp_postgres
+│   ├── config.py         # Configuración tipada desde entorno / .env
+│   ├── db.py             # Pool resiliente, guardrails SQL, introspección y consultas
+│   └── server.py         # FastMCP, /mcp, /health, seguridad HTTP y registro de tools
+├── config/
+│   ├── mcpo.example.json           # Configuración lista para mcpo (HTTP y stdio)
+│   └── docker-compose.example.yml  # Stack de ejemplo: mcp-postgres + mcpo
+├── tests/
+│   └── test_mcp_postgres.py        # Pruebas unitarias (config, SQL y tools)
+├── .env.example          # Plantilla de variables de entorno
+├── Dockerfile            # Imagen Python 3.12-slim no-root
+└── pyproject.toml        # Empaquetado estándar src-layout
 ```
 
 ## Tools expuestas
 
 | Tool | Args | Descripción |
 |---|---|---|
-| `ping` | – | Health: `{"status":"ok","message":"pong"}` |
-| `calculator` | `a: float`, `b: float`, `operation: str` | `add/subtract/multiply/divide` (valida división por cero) |
-| `search_people` | `name: str` | Resumen pequeño `{id, name}` por coincidencia parcial |
-| `get_person` | `person_id: int` | Ficha completa `{id, name, city, role}` |
-| `create_note` | `title: str`, `content: str` | Crea nota en memoria |
-| `list_notes` | – | Lista notas en memoria |
-| `delete_note` | `note_id: int` | Elimina una nota |
+| `db_health` | – | Estado de conexión, esquema por defecto, modo solo lectura, timeouts y versión de PostgreSQL |
+| `list_schemas` | `include_system=False` | Lista esquemas disponibles y su número de objetos |
+| `list_tables` | `schema=None`, `include_views=True` | Lista tablas/vistas del esquema (`SCHEMA_NAME` por defecto) con filas estimadas y tamaño |
+| `describe_table` | `table_name`, `schema=None` | Columnas, tipos, nulabilidad, defaults, PK/FK, restricciones e índices |
+| `search_schema` | `pattern`, `schema=None` | Busca tablas y columnas por coincidencia parcial (`ILIKE`) |
+| `get_sample_rows` | `table_name`, `schema=None`, `limit=5` | Muestra segura de filas (máximo 20) |
+| `execute_sql` | `sql`, `limit=None` | Ejecuta una consulta SQL (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES` en solo lectura) |
+| `explain_query` | `sql`, `analyze=False` | Plan de ejecución (`EXPLAIN FORMAT JSON`) y detección de `Seq Scan` para optimizar consultas |
 
-Las notas viven **solo en memoria** (se pierden al reiniciar). No hay base de datos.
+## Configuración por variables de entorno
 
-## Ejecución local
+Copia `.env.example` a `.env` (`.env` está excluido en `.gitignore` y `.dockerignore`):
 
-Requiere Python 3.12 (se usa `uv` para gestionar el entorno):
+| Variable | Default | Descripción |
+|---|---|---|
+| `DATABASE_URL` | – | URL (`postgresql://...` o `postgresql+psycopg://...`). Tiene prioridad sobre `POSTGRES_*` |
+| `POSTGRES_HOST` | – | Host de PostgreSQL (requerido si no defines `DATABASE_URL`) |
+| `POSTGRES_PORT` | `5432` | Puerto de PostgreSQL |
+| `POSTGRES_DB` | `postgres` | Nombre de la base de datos |
+| `POSTGRES_USER` | `postgres` | Usuario de PostgreSQL |
+| `POSTGRES_PASSWORD` | `""` | Contraseña de PostgreSQL |
+| `SCHEMA_NAME` | `public` | Esquema por defecto (`search_path` y tools de descubrimiento) |
+| `PG_READ_ONLY` | `true` | Solo lectura (`SET LOCAL TRANSACTION READ ONLY` + validación SQL) |
+| `PG_MAX_ROWS` | `100` | Límite de filas devueltas por `execute_sql` (máx. `1000`) |
+| `PG_STATEMENT_TIMEOUT_MS` | `15000` | Timeout máximo por consulta (ms) |
+| `PG_LOCK_TIMEOUT_MS` | `5000` | Timeout máximo esperando locks (ms) |
+| `PG_IDLE_IN_TX_TIMEOUT_MS` | `30000` | Timeout para transacciones inactivas (ms) |
+| `PG_POOL_MIN_SIZE` / `PG_POOL_MAX_SIZE` | `1` / `5` | Tamaño del pool de conexiones |
+| `PG_SSLMODE` | – | Modo SSL opcional (`prefer`, `require`, `disable`, etc.) |
+| `MCP_TRANSPORT` | `streamable-http` | `streamable-http`, `stdio` o `sse` |
+| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` | Host y puerto HTTP |
+| `MCP_ALLOWED_HOSTS` | *(loopback)* | Hostnames permitidos separados por coma (ej. `mcp-postgres,localhost,127.0.0.1`) |
+
+## Ejecución local y pruebas
 
 ```bash
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install -e .          # instala deps incluyendo mcp[cli]
-python server.py             # o: uv run python server.py
+uv pip install -e .
+cp .env.example .env      # completa tus credenciales reales en .env
+
+python -m unittest discover -s tests -v
+python -m mcp_postgres    # o: mcp-postgres
 ```
 
-El servidor arranca en `0.0.0.0:8000`. Endpoint MCP: `http://localhost:8000/mcp`.
-Healthcheck: `http://localhost:8000/health`.
+## Uso con `mcpo` (Open WebUI)
 
-Prueba rápida con `curl` (health y rechazo de Host para /mcp):
+Tienes plantillas listas en [`config/mcpo.example.json`](config/mcpo.example.json) y [`config/docker-compose.example.yml`](config/docker-compose.example.yml):
 
-```bash
-curl -s http://localhost:8000/health          # {"status":"ok"}
-```
+- **Modo Docker / `streamable-http`**:
+  ```bash
+  docker compose -f config/docker-compose.example.yml up --build -d
+  ```
+  `mcpo` queda disponible en `http://localhost:8080` conectado a `http://mcp-postgres:8000/mcp`.
 
-### Variables de entorno
+- **Modo CLI `stdio`**:
+  ```bash
+  MCP_TRANSPORT=stdio uvx mcpo --port 8080 --server-type stdio -- .venv/bin/python -m mcp_postgres
+  ```
 
-| Variable | Default | Descripción |
-|---|---|---|
-| `MCP_HOST` | `0.0.0.0` | Interface de escucha |
-| `MCP_PORT` | `8000` | Puerto interno |
-| `MCP_ALLOWED_HOSTS` | *(vacío → loopback)* | Hostname(s) permitidos por la protección anti DNS-rebinding, separados por coma. Ej: `mcp.example.com` |
+## Seguridad y estabilidad
 
-## Docker
-
-```bash
-docker build -t mcp-lab .
-docker run --rm -p 8000:8000 -e MCP_ALLOWED_HOSTS=mcp.example.com mcp-lab
-```
-
-Para Docker/Dokploy usa **solo `expose`, nunca `ports`** (Traefik enruta al puerto interno):
-
-```yaml
-# docker-compose.yml (opcional)
-services:
-  mcp-lab:
-    build: .
-    restart: unless-stopped
-    environment:
-      MCP_HOST: "0.0.0.0"
-      MCP_PORT: "8000"
-      MCP_ALLOWED_HOSTS: "mcp.example.com"
-    expose:
-      - "8000"
-```
-
-El proceso corre como usuario no-root, sin `--privileged`, sin socket Docker, y el
-contenedor termina limpiamente con SIGTERM.
-
-## Despliegue en Dokploy
-
-1. Crea una aplicación (build) con el repositorio; Dokploy construirá la imagen con el `Dockerfile`.
-2. Define las variables de entorno del servicio (`MCP_ALLOWED_HOSTS` con tu dominio).
-3. Traefik enruta `https://mcp.example.com` → `mcp-lab:8000` (sin Nginx; el contenedor escucha en `0.0.0.0`).
-4. En ChatGPT usa la URL del MCP: `https://mcp.example.com/mcp`.
-
-## Seguridad
-
-- Ninguna tool permite ejecución arbitraria (sin shell, sin Python arbitrario, sin SQL, sin FS, sin Docker).
-- Validación de argumentos y límite de tamaño de body (1 MiB).
-- Protección anti **DNS-rebinding** vía allowlist de `Host` (`MCP_ALLOWED_HOSTS`).
-- `/health` solo devuelve `{"status":"ok"}`; no expone env, secretos ni filesystem.
-- Errores controlados (sin stack traces completos hacia el cliente).
-- Sin OAuth por ahora (datos falsos); la arquitectura (`custom_route`, separación de módulos) deja preparado el camino para añadirlo sin reescribir las tools.
-
-## Verificación posterior desde ChatGPT
-
-Con la app desplegada, abre ChatGPT (plataforma) y registra el MCP remoto con URL
-`https://mcp.example.com/mcp`. El modelo debería descubrir las 7 tools y poder:
-`ping` → `calculator` → `search_people("Carlos")` → `get_person(<id>)` →
-`create_note` → `list_notes` → `delete_note`.
-
+- **Pool resiliente**: `check_connection`, reciclado (`max_idle`, `max_lifetime`), `connect_timeout` y `application_name="mcp-postgres"`.
+- **Protección contra bloqueos**: `statement_timeout`, `lock_timeout` e `idle_in_transaction_session_timeout` + `fetchmany` acotado.
+- **Solo lectura por defecto (`PG_READ_ONLY=true`)**: una sentencia por llamada (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES`) + `SET LOCAL TRANSACTION READ ONLY`.
+- **Sin fuga de secretos**: `/health` y `db_health` nunca exponen contraseñas ni DSN; el contenedor corre como usuario no-root `mcp`.

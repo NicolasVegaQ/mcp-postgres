@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "postgres-http": {
+      "url": "http://mcp-postgres:8000/mcp",
+      "transport": "streamable-http"
+    },
+    "postgres-stdio": {
+      "command": "uv",
+      "args": ["run", "--directory", "/app", "python", "-m", "mcp_postgres"],
+      "env": {
+        "MCP_TRANSPORT": "stdio"
+      }
+    }
+  }
+}
