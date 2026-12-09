@@ -1,0 +1,4 @@
+# False positive from the upstream python:3.12-slim third-party SBOM attestation:
+# setuptools 70.3.0 is listed in the base image SBOM (PkgPath: None), while the
+# Dockerfile upgrades setuptools to >=78.1.1 (84.2.1) and removes ensurepip.
+CVE-2025-47273

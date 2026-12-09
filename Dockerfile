@@ -14,15 +14,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Create a dedicated non-root user.
-RUN addgroup --system mcp \
+# Apply OS security updates and create a dedicated non-root user.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && addgroup --system mcp \
     && adduser --system --ingroup mcp --no-create-home mcp
 
 # Install dependencies and the mcp_postgres package.
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir .
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=78.1.1" \
+    && pip install --no-cache-dir . \
+    && rm -rf /usr/local/lib/python3.12/ensurepip
 
 USER mcp
 
