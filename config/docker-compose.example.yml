@@ -7,14 +7,14 @@ services:
     env_file:
       - ../.env
     environment:
-      MCP_HOST: "0.0.0.0"
-      MCP_PORT: "8000"
-      MCP_TRANSPORT: "streamable-http"
-      MCP_ALLOWED_HOSTS: "mcp-postgres,localhost,127.0.0.1"
+      MCP_HOST: "${MCP_HOST:-0.0.0.0}"
+      MCP_PORT: "${MCP_PORT:-8000}"
+      MCP_TRANSPORT: "${MCP_TRANSPORT:-streamable-http}"
+      MCP_ALLOWED_HOSTS: "${MCP_ALLOWED_HOSTS:-mcp-postgres,localhost,127.0.0.1}"
     expose:
-      - "8000"
+      - "${MCP_PORT:-8000}"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import os, urllib.request; port = os.environ.get('MCP_PORT', '8000'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3)"]
       interval: 30s
       timeout: 3s
       retries: 3
