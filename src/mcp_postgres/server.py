@@ -1,4 +1,4 @@
-"""Servidor FastMCP para PostgreSQL (transporte streamable-http / stdio / sse)."""
+"""FastMCP server for PostgreSQL (streamable-http / stdio / sse)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ T = TypeVar("T")
 
 
 def _build_transport_security(cfg: ServerConfig) -> TransportSecuritySettings:
-    """Construye la protección contra DNS rebinding desde `MCP_ALLOWED_HOSTS`."""
+    """Build DNS-rebinding protection allowlist from `MCP_ALLOWED_HOSTS`."""
     if not cfg.allowed_hosts:
         allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     else:
@@ -42,7 +42,7 @@ def _build_transport_security(cfg: ServerConfig) -> TransportSecuritySettings:
 
 
 def _register_health_route(mcp: FastMCP) -> None:
-    """Expone `GET /health` sin secretos para healthchecks del contenedor."""
+    """Expose a secret-free `GET /health` endpoint for container healthchecks."""
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(request: Request) -> JSONResponse:
@@ -50,7 +50,7 @@ def _register_health_route(mcp: FastMCP) -> None:
 
 
 def _run_db(tool_name: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    """Ejecuta una operación de BD con auditoría y manejo seguro de errores."""
+    """Execute a database operation with audit logging and safe error handling."""
     start = time.perf_counter()
     audit_enabled = True
     try:
@@ -84,7 +84,7 @@ def _run_db(tool_name: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> 
         raise
     except psycopg.OperationalError as exc:
         duration_ms = (time.perf_counter() - start) * 1000.0
-        logger.warning("Error de conexión/operación PostgreSQL: %s", exc)
+        logger.warning("PostgreSQL connection/operation error: %s", exc)
         audit_tool_call(
             tool=tool_name,
             status="error",
@@ -93,12 +93,12 @@ def _run_db(tool_name: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> 
             detail={"type": "OperationalError"},
         )
         raise ValueError(
-            "No se pudo conectar o completar la operación en PostgreSQL."
+            "Unable to connect to or complete the operation in PostgreSQL."
         ) from None
     except psycopg.Error as exc:
         duration_ms = (time.perf_counter() - start) * 1000.0
         msg = exc.diag.message_primary or str(exc).splitlines()[0]
-        logger.info("Error SQL en PostgreSQL: %s", msg)
+        logger.info("PostgreSQL SQL error: %s", msg)
         audit_tool_call(
             tool=tool_name,
             status="error",
@@ -106,20 +106,20 @@ def _run_db(tool_name: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> 
             enabled=audit_enabled,
             detail={"type": "SqlError", "message": msg},
         )
-        raise ValueError(f"Error SQL: {msg}") from None
+        raise ValueError(f"SQL error: {msg}") from None
 
 
 def build_server(server_cfg: ServerConfig | None = None) -> FastMCP:
-    """Crea y configura la instancia del servidor FastMCP para PostgreSQL."""
+    """Create and configure the FastMCP server instance for PostgreSQL."""
     cfg = server_cfg or ServerConfig.from_env()
     default_schema = os.getenv("SCHEMA_NAME", DEFAULT_SCHEMA).strip() or DEFAULT_SCHEMA
 
     instructions = (
-        f"Servidor MCP de PostgreSQL. El esquema por defecto es '{default_schema}'. "
-        "Flujo recomendado: 1) usa `list_tables`, `find_relationships` o `get_business_context` "
-        "para entender el modelo; 2) usa `describe_table`, `profile_table` o `search_schema` "
-        "para conocer columnas, tipos, índices y valores reales sin escanear tablas grandes; "
-        "3) usa `explain_query` antes de consultas pesadas; 4) usa `execute_sql` para SELECT/WITH."
+        f"PostgreSQL MCP server. Default schema is '{default_schema}'. "
+        "Recommended workflow: 1) use `list_tables`, `find_relationships`, or `get_business_context` "
+        "to understand the data model; 2) use `describe_table`, `profile_table`, or `search_schema` "
+        "to inspect columns, types, indexes, and distributions without scanning large tables; "
+        "3) use `explain_query` before heavy queries; 4) use `execute_sql` for SELECT/WITH queries."
     )
 
     mcp = FastMCP(
@@ -139,7 +139,7 @@ def build_server(server_cfg: ServerConfig | None = None) -> FastMCP:
 
 
 def build_http_app(server_cfg: ServerConfig | None = None) -> ASGIApp:
-    """Construye la aplicación ASGI/Starlette protegida con API Key y rate limiting."""
+    """Build the ASGI/Starlette app protected by API key auth and rate limiting."""
     cfg = server_cfg or ServerConfig.from_env()
     mcp = build_server(cfg)
     base_app = mcp.sse_app() if cfg.transport == "sse" else mcp.streamable_http_app()
@@ -151,39 +151,39 @@ def build_http_app(server_cfg: ServerConfig | None = None) -> ASGIApp:
 
 
 def _register_tools(mcp: FastMCP) -> None:
-    """Registra herramientas de descubrimiento, inteligencia de datos y optimización."""
+    """Register discovery, data intelligence, and DBA optimization tools."""
 
-    # --- Núcleo y Descubrimiento ---
+    # --- Core & Discovery ---
 
     @mcp.tool()
     def db_health() -> dict:
-        """Verifica la conexión a PostgreSQL y devuelve estado, esquema por defecto,
-        esquemas permitidos, modo solo lectura y versión del motor (sin credenciales).
+        """Verify PostgreSQL connectivity and return safe status, default schema,
+        allowed schemas, read-only mode, timeouts, and engine version.
         """
         return _run_db("db_health", db.check_connection)
 
     @mcp.tool()
     def list_schemas(include_system: bool = False) -> dict:
-        """Lista los esquemas disponibles (respetando `PG_ALLOWED_SCHEMAS` si aplica)."""
+        """List available schemas (filtered by `PG_ALLOWED_SCHEMAS` when configured)."""
         return _run_db("list_schemas", db.list_schemas, include_system=include_system)
 
     @mcp.tool()
     def list_tables(schema: str | None = None, include_views: bool = True) -> dict:
-        """Lista las tablas y vistas de un esquema con estimación de filas y tamaño."""
+        """List tables and views in a schema with estimated row counts and sizes."""
         return _run_db(
             "list_tables", db.list_tables, schema=schema, include_views=include_views
         )
 
     @mcp.tool()
     def describe_table(table_name: str, schema: str | None = None) -> dict:
-        """Obtiene columnas, tipos, nulabilidad, defaults, PK/FK, restricciones e índices."""
+        """Return columns, types, nullability, defaults, PK/FK constraints, and indexes."""
         return _run_db(
             "describe_table", db.describe_table, table_name=table_name, schema=schema
         )
 
     @mcp.tool()
     def search_schema(pattern: str, schema: str | None = None) -> dict:
-        """Busca tablas y columnas cuyo nombre coincida parcialmente (ILIKE) con `pattern`."""
+        """Search tables and columns matching `pattern` (case-insensitive ILIKE)."""
         return _run_db(
             "search_schema", db.search_schema, pattern=pattern, schema=schema
         )
@@ -192,7 +192,7 @@ def _register_tools(mcp: FastMCP) -> None:
     def get_sample_rows(
         table_name: str, schema: str | None = None, limit: int = 5
     ) -> dict:
-        """Devuelve una muestra segura de filas (máximo 20) de una tabla o vista."""
+        """Fetch a bounded sample of rows (1-20) from a table or view with masking."""
         return _run_db(
             "get_sample_rows",
             db.get_sample_rows,
@@ -203,26 +203,26 @@ def _register_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def execute_sql(sql: str, limit: int | None = None) -> dict:
-        """Ejecuta una consulta SQL (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES` en solo lectura)."""
+        """Execute a SQL query (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES` in read-only mode)."""
         return _run_db("execute_sql", db.execute_query, sql_query=sql, limit=limit)
 
     @mcp.tool()
     def explain_query(sql: str, analyze: bool = False) -> dict:
-        """Analiza el plan de ejecución (`EXPLAIN FORMAT JSON`) y detecta `Seq Scan`."""
+        """Inspect the execution plan (`EXPLAIN FORMAT JSON`) and flag Seq Scans."""
         return _run_db(
             "explain_query", db.explain_query, sql_query=sql, analyze=analyze
         )
 
-    # --- Fase 2: Inteligencia de datos ---
+    # --- Phase 2: Data Intelligence ---
 
     @mcp.tool()
     def find_relationships(schema: str | None = None) -> dict:
-        """Descubre todas las relaciones (claves foráneas) de un esquema para facilitar JOINs."""
+        """Discover all foreign-key relationships in a schema to help build JOINs."""
         return _run_db("find_relationships", analytics.find_relationships, schema=schema)
 
     @mcp.tool()
     def profile_table(table_name: str, schema: str | None = None) -> dict:
-        """Perfil estadístico instantáneo de una tabla (`pg_stats` y `pg_stat_user_tables`) sin escanearla."""
+        """Instant statistical profile of a table from `pg_stats` without scanning it."""
         return _run_db(
             "profile_table", analytics.profile_table, table_name=table_name, schema=schema
         )
@@ -231,7 +231,7 @@ def _register_tools(mcp: FastMCP) -> None:
     def get_column_statistics(
         table_name: str, column_name: str, schema: str | None = None
     ) -> dict:
-        """Estadísticas detalladas (`pg_stats`) de una columna: nulos, cardinalidad, valores frecuentes e histograma."""
+        """Detailed `pg_stats` metrics for a column: null fraction, cardinality, top values, histogram."""
         return _run_db(
             "get_column_statistics",
             analytics.get_column_statistics,
@@ -242,21 +242,21 @@ def _register_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def get_business_context(schema: str | None = None) -> dict:
-        """Devuelve comentarios (`COMMENT ON`) de esquema/tablas/columnas y diccionario de negocio externo si existe."""
+        """Return PostgreSQL `COMMENT ON` descriptions and external business context if configured."""
         return _run_db(
             "get_business_context", analytics.get_business_context, schema=schema
         )
 
-    # --- Fase 3: Optimización DBA ---
+    # --- Phase 3: DBA Optimization ---
 
     @mcp.tool()
     def analyze_db_health(schema: str | None = None) -> dict:
-        """Evalúa salud de PostgreSQL: cache hit ratio, dead tuples, Seq Scans, índices sin uso y conexiones."""
+        """Assess PostgreSQL health: cache hit ratio, dead tuples, Seq Scans, unused indexes, connections."""
         return _run_db("analyze_db_health", analytics.analyze_db_health, schema=schema)
 
     @mcp.tool()
     def get_slow_queries(limit: int = 10, min_mean_ms: float = 10.0) -> dict:
-        """Lista las consultas más lentas desde `pg_stat_statements` (si la extensión está activa)."""
+        """List slowest queries from `pg_stat_statements` (when installed)."""
         return _run_db(
             "get_slow_queries",
             analytics.get_slow_queries,
@@ -270,7 +270,7 @@ def _register_tools(mcp: FastMCP) -> None:
         schema: str | None = None,
         sql: str | None = None,
     ) -> dict:
-        """Sugiere índices a partir de un plan SQL (`sql`) o analizando FKs sin índice y Seq Scans del esquema."""
+        """Recommend indexes from a SQL plan (`sql`) or unindexed FKs and Seq Scans."""
         return _run_db(
             "recommend_indexes",
             analytics.recommend_indexes,
@@ -281,16 +281,16 @@ def _register_tools(mcp: FastMCP) -> None:
 
 
 def main() -> None:
-    """Punto de entrada: construye el servidor y arranca el transporte configurado."""
+    """Entry point: build the server and start the configured transport."""
     cfg = ServerConfig.from_env()
 
     try:
         if cfg.transport == "stdio":
-            logger.info("Iniciando mcp-postgres en modo stdio")
+            logger.info("Starting mcp-postgres in stdio mode")
             build_server(cfg).run(transport="stdio")
         else:
             logger.info(
-                "Iniciando mcp-postgres en %s:%s (%s, auth=%s, rpm=%d)",
+                "Starting mcp-postgres on %s:%s (%s, auth=%s, rpm=%d)",
                 cfg.host,
                 cfg.port,
                 cfg.transport,

@@ -1,4 +1,4 @@
-"""Inteligencia de datos (Fase 2) y optimización DBA (Fase 3) para PostgreSQL."""
+"""Data intelligence (Phase 2) and DBA optimization (Phase 3) tools for PostgreSQL."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ from mcp_postgres import db
 from mcp_postgres.security import is_masked_column, validate_read_only_sql
 
 # ===========================================================================
-# Fase 2 — Inteligencia de datos
+# Phase 2 — Data Intelligence
 # ===========================================================================
 
 
 def find_relationships(schema: str | None = None) -> dict[str, Any]:
-    """Descubre todas las relaciones (claves foráneas) de un esquema."""
+    """Discover all foreign-key relationships in a schema to help build accurate JOINs."""
     target_schema = db.resolve_target_schema(schema)
     query = """
         SELECT
@@ -70,10 +70,10 @@ def find_relationships(schema: str | None = None) -> dict[str, Any]:
 
 
 def profile_table(table_name: str, schema: str | None = None) -> dict[str, Any]:
-    """Perfil estadístico instantáneo de una tabla usando catálogos (`pg_stats`), sin escanearla."""
+    """Return an instant statistical profile of a table from `pg_stats` without scanning it."""
     clean_table = (table_name or "").strip()
     if not clean_table:
-        raise ValueError("Debes indicar el nombre de la tabla (`table_name`).")
+        raise ValueError("`table_name` is required.")
 
     target_schema = db.resolve_target_schema(schema)
 
@@ -106,9 +106,7 @@ def profile_table(table_name: str, schema: str | None = None) -> dict[str, Any]:
             )
             meta = cur.fetchone()
             if not meta:
-                raise ValueError(
-                    f"No existe la tabla {target_schema}.{clean_table}."
-                )
+                raise ValueError(f"Table {target_schema}.{clean_table} does not exist.")
 
             cur.execute(
                 """
@@ -149,8 +147,8 @@ def profile_table(table_name: str, schema: str | None = None) -> dict[str, Any]:
         "table": db.to_json_safe(dict(meta)),
         "column_profiles": col_stats,
         "note": (
-            "Estadísticas obtenidas de pg_stats/pg_class sin escanear la tabla. "
-            "Si column_profiles está vacío, ejecuta ANALYZE en PostgreSQL."
+            "Statistics are read from pg_stats/pg_class without scanning the table. "
+            "If column_profiles is empty, run ANALYZE in PostgreSQL."
         ),
     }
 
@@ -158,11 +156,11 @@ def profile_table(table_name: str, schema: str | None = None) -> dict[str, Any]:
 def get_column_statistics(
     table_name: str, column_name: str, schema: str | None = None
 ) -> dict[str, Any]:
-    """Devuelve estadísticas detalladas (`pg_stats`) de una columna específica."""
+    """Return detailed `pg_stats` metrics for a single column."""
     clean_table = (table_name or "").strip()
     clean_col = (column_name or "").strip()
     if not clean_table or not clean_col:
-        raise ValueError("Debes indicar `table_name` y `column_name`.")
+        raise ValueError("Both `table_name` and `column_name` are required.")
 
     target_schema = db.resolve_target_schema(schema)
 
@@ -192,7 +190,7 @@ def get_column_statistics(
 
     if not row:
         raise ValueError(
-            f"No hay estadísticas en pg_stats para {target_schema}.{clean_table}.{clean_col}."
+            f"No pg_stats entry found for {target_schema}.{clean_table}.{clean_col}."
         )
 
     result = db.to_json_safe(dict(row))
@@ -204,7 +202,7 @@ def get_column_statistics(
 
 
 def get_business_context(schema: str | None = None) -> dict[str, Any]:
-    """Combina comentarios de PostgreSQL (`COMMENT ON`) y `BUSINESS_CONTEXT_PATH` si existe."""
+    """Combine PostgreSQL `COMMENT ON` metadata with `BUSINESS_CONTEXT_PATH` if set."""
     cfg = db.get_config()
     target_schema = db.resolve_target_schema(schema)
 
@@ -276,12 +274,12 @@ def get_business_context(schema: str | None = None) -> dict[str, Any]:
 
 
 # ===========================================================================
-# Fase 3 — Optimización y salud DBA
+# Phase 3 — DBA Optimization & Health
 # ===========================================================================
 
 
 def analyze_db_health(schema: str | None = None) -> dict[str, Any]:
-    """Evalúa salud de PostgreSQL: cache hit ratio, dead tuples, Seq Scans, índices sin uso y conexiones."""
+    """Assess PostgreSQL health: cache hit ratio, dead tuples, Seq Scans, unused indexes, connections."""
     target_schema = db.resolve_target_schema(schema)
 
     with db.session(read_only=True, schema=target_schema) as conn:
@@ -301,8 +299,16 @@ def analyze_db_health(schema: str | None = None) -> dict[str, Any]:
             io_row = cur.fetchone() or {}
             heap_total = (io_row.get("heap_hit") or 0) + (io_row.get("heap_read") or 0)
             idx_total = (io_row.get("idx_hit") or 0) + (io_row.get("idx_read") or 0)
-            heap_hit_pct = round(float(io_row["heap_hit"]) / float(heap_total) * 100, 2) if heap_total else None
-            idx_hit_pct = round(float(io_row["idx_hit"]) / float(idx_total) * 100, 2) if idx_total else None
+            heap_hit_pct = (
+                round(float(io_row["heap_hit"]) / float(heap_total) * 100, 2)
+                if heap_total
+                else None
+            )
+            idx_hit_pct = (
+                round(float(io_row["idx_hit"]) / float(idx_total) * 100, 2)
+                if idx_total
+                else None
+            )
 
             cur.execute(
                 """
@@ -373,7 +379,7 @@ def analyze_db_health(schema: str | None = None) -> dict[str, Any]:
 
 
 def get_slow_queries(limit: int = 10, min_mean_ms: float = 10.0) -> dict[str, Any]:
-    """Consulta `pg_stat_statements` si está instalada para listar las consultas más lentas."""
+    """Query `pg_stat_statements` (if installed) to list the slowest SQL statements."""
     safe_limit = max(1, min(int(limit), 50))
     safe_min_ms = max(0.0, float(min_mean_ms))
 
@@ -386,8 +392,8 @@ def get_slow_queries(limit: int = 10, min_mean_ms: float = 10.0) -> dict[str, An
                 return {
                     "available": False,
                     "message": (
-                        "La extensión pg_stat_statements no está instalada en esta base de datos. "
-                        "Usa `explain_query(sql, analyze=True)` o `analyze_db_health()` para diagnosticar rendimiento."
+                        "The pg_stat_statements extension is not installed on this database. "
+                        "Use `explain_query(sql, analyze=True)` or `analyze_db_health()` to diagnose performance."
                     ),
                     "queries": [],
                 }
@@ -412,7 +418,7 @@ def get_slow_queries(limit: int = 10, min_mean_ms: float = 10.0) -> dict[str, An
             except psycopg.Error as exc:
                 return {
                     "available": False,
-                    "message": f"No se pudo leer pg_stat_statements: {exc.diag.message_primary or exc}",
+                    "message": f"Could not read pg_stat_statements: {exc.diag.message_primary or exc}",
                     "queries": [],
                 }
 
@@ -426,15 +432,20 @@ def _extract_filter_columns(node: dict[str, Any], out: list[dict[str, Any]]) -> 
         table = node.get("Relation Name")
         filt = node.get("Filter") or ""
         rows = node.get("Plan Rows") or 0
-        cols = sorted(set(re.findall(r"\(([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|>|<|>=|<=|~~|IN)", filt)))
+        cols = sorted(
+            set(re.findall(r"\(([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|>|<|>=|<=|~~|IN)", filt))
+        )
         if table and cols:
             out.append(
                 {
                     "table": table,
                     "estimated_rows": rows,
                     "filter_expression": filt,
-                    "suggested_index": f"CREATE INDEX IF NOT EXISTS idx_{table}_{'_'.join(cols[:3])} ON {table} ({', '.join(cols[:3])});",
-                    "reason": "Seq Scan con filtro detectado en el plan de ejecución.",
+                    "suggested_index": (
+                        f"CREATE INDEX IF NOT EXISTS idx_{table}_{'_'.join(cols[:3])} "
+                        f"ON {table} ({', '.join(cols[:3])});"
+                    ),
+                    "reason": "Seq Scan with filter predicate detected in execution plan.",
                 }
             )
     for child in node.get("Plans", []) or []:
@@ -446,7 +457,7 @@ def recommend_indexes(
     schema: str | None = None,
     sql_query: str | None = None,
 ) -> dict[str, Any]:
-    """Sugiere índices basándose en un plan SQL (`sql`) o en FKs/Seq Scans del esquema."""
+    """Recommend indexes from an execution plan (`sql`) or unindexed FKs and Seq Scans."""
     cfg = db.get_config()
     target_schema = db.resolve_target_schema(schema)
     recommendations: list[dict[str, Any]] = []
@@ -468,7 +479,6 @@ def recommend_indexes(
             "recommendations": recommendations,
         }
 
-    # Modo esquema/tabla: FKs sin índice + tablas con muchos Seq Scans
     clean_table = (table_name or "").strip() or None
     with db.session(read_only=True, schema=target_schema) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
@@ -510,7 +520,7 @@ def recommend_indexes(
                                 f"CREATE INDEX IF NOT EXISTS idx_{tbl}_{'_'.join(cols)} "
                                 f"ON {target_schema}.{tbl} ({', '.join(cols)});"
                             ),
-                            "reason": "Clave foránea sin índice en la tabla hija (acelera JOINs y DELETE en tabla padre).",
+                            "reason": "Unindexed foreign key on child table (speeds up JOINs and parent DELETEs).",
                         }
                     )
 

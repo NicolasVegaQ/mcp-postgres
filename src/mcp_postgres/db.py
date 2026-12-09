@@ -1,4 +1,4 @@
-"""Acceso a PostgreSQL: pool resiliente, descubrimiento de esquemas y SQL seguro."""
+"""PostgreSQL access layer: resilient pool, schema discovery, and safe SQL execution."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ _config: DbConfig | None = None
 
 
 def get_config() -> DbConfig:
-    """Devuelve la configuración activa cargada desde variables de entorno."""
+    """Return the active configuration loaded from environment variables."""
     global _config
     if _config is None:
         _config = DbConfig.from_env()
@@ -39,13 +39,13 @@ def get_config() -> DbConfig:
 
 
 def reset_config_cache() -> None:
-    """Reinicia la caché de configuración (útil en pruebas unitarias)."""
+    """Reset the cached configuration (useful in unit tests)."""
     global _config
     _config = None
 
 
 def _get_pool() -> ConnectionPool:
-    """Inicializa de forma perezosa y thread-safe el pool de conexiones."""
+    """Lazily initialize a thread-safe PostgreSQL connection pool."""
     global _pool
     if _pool is not None:
         return _pool
@@ -75,7 +75,7 @@ def _get_pool() -> ConnectionPool:
 
 
 def close_pool() -> None:
-    """Cierra el pool de conexiones al apagar el servidor."""
+    """Close the connection pool on server shutdown."""
     global _pool
     with _pool_lock:
         if _pool is not None:
@@ -84,7 +84,7 @@ def close_pool() -> None:
 
 
 def resolve_target_schema(schema: str | None = None) -> str:
-    """Resuelve el esquema objetivo y valida `PG_ALLOWED_SCHEMAS`."""
+    """Resolve the target schema and enforce `PG_ALLOWED_SCHEMAS`."""
     cfg = get_config()
     target = (schema or cfg.default_schema).strip() or cfg.default_schema
     return validate_schema_access(target, cfg.allowed_schemas)
@@ -94,7 +94,7 @@ def resolve_target_schema(schema: str | None = None) -> str:
 def session(
     *, read_only: bool | None = None, schema: str | None = None
 ) -> Iterator[psycopg.Connection]:
-    """Abre una transacción configurada con `search_path`, timeouts y solo lectura."""
+    """Open a transaction configured with `search_path`, timeouts, and read-only mode."""
     cfg = get_config()
     effective_read_only = cfg.read_only if read_only is None else read_only
     target_schema = resolve_target_schema(schema)
@@ -124,7 +124,7 @@ def session(
 
 
 def to_json_safe(value: Any) -> Any:
-    """Convierte tipos nativos de PostgreSQL/Python a valores serializables en JSON."""
+    """Convert native PostgreSQL/Python types into JSON-serializable values."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
@@ -145,7 +145,7 @@ def to_json_safe(value: Any) -> Any:
 
 
 def check_connection() -> dict[str, Any]:
-    """Verifica conectividad con PostgreSQL y devuelve metadatos seguros."""
+    """Verify PostgreSQL connectivity and return safe runtime metadata."""
     cfg = get_config()
     with session(read_only=True) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
@@ -176,7 +176,7 @@ def check_connection() -> dict[str, Any]:
 
 
 def list_schemas(include_system: bool = False) -> dict[str, Any]:
-    """Lista los esquemas disponibles (filtrados por `PG_ALLOWED_SCHEMAS` si aplica)."""
+    """List available schemas (filtered by `PG_ALLOWED_SCHEMAS` when configured)."""
     cfg = get_config()
     query = """
         SELECT
@@ -215,7 +215,7 @@ def list_schemas(include_system: bool = False) -> dict[str, Any]:
 
 
 def list_tables(schema: str | None = None, include_views: bool = True) -> dict[str, Any]:
-    """Lista tablas y vistas de un esquema con estimación de filas y tamaño."""
+    """List tables and views in a schema with estimated row counts and sizes."""
     target_schema = resolve_target_schema(schema)
     relkinds = ("r", "p", "f", "v", "m") if include_views else ("r", "p", "f")
 
@@ -261,10 +261,10 @@ def list_tables(schema: str | None = None, include_views: bool = True) -> dict[s
 
 
 def describe_table(table_name: str, schema: str | None = None) -> dict[str, Any]:
-    """Devuelve columnas, claves primarias/foráneas, restricciones e índices de una tabla."""
+    """Return columns, primary/foreign keys, constraints, and indexes for a table."""
     clean_table = (table_name or "").strip()
     if not clean_table:
-        raise ValueError("Debes indicar el nombre de la tabla (`table_name`).")
+        raise ValueError("`table_name` is required.")
 
     target_schema = resolve_target_schema(schema)
 
@@ -296,7 +296,7 @@ def describe_table(table_name: str, schema: str | None = None) -> dict[str, Any]
             meta = cur.fetchone()
             if not meta:
                 raise ValueError(
-                    f"No existe la tabla o vista {target_schema}.{clean_table}."
+                    f"Table or view {target_schema}.{clean_table} does not exist."
                 )
 
             rel_oid = meta["oid"]
@@ -378,10 +378,10 @@ def describe_table(table_name: str, schema: str | None = None) -> dict[str, Any]
 
 
 def search_schema(pattern: str, schema: str | None = None) -> dict[str, Any]:
-    """Busca tablas y columnas cuyo nombre coincida parcialmente con `pattern`."""
+    """Search tables and columns matching `pattern` (case-insensitive ILIKE)."""
     clean_pattern = (pattern or "").strip()
     if not clean_pattern:
-        raise ValueError("Debes indicar un texto de búsqueda (`pattern`).")
+        raise ValueError("`pattern` is required.")
 
     cfg = get_config()
     raw_schema = (schema or cfg.default_schema).strip() or cfg.default_schema
@@ -465,10 +465,10 @@ def search_schema(pattern: str, schema: str | None = None) -> dict[str, Any]:
 def get_sample_rows(
     table_name: str, schema: str | None = None, limit: int = 5
 ) -> dict[str, Any]:
-    """Obtiene una muestra segura de filas de una tabla o vista."""
+    """Fetch a bounded sample of rows (1-20) from a table or view with masking."""
     clean_table = (table_name or "").strip()
     if not clean_table:
-        raise ValueError("Debes indicar el nombre de la tabla (`table_name`).")
+        raise ValueError("`table_name` is required.")
 
     target_schema = resolve_target_schema(schema)
     safe_limit = max(1, min(int(limit), 20))
@@ -500,7 +500,7 @@ def get_sample_rows(
 
 
 def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
-    """Ejecuta una consulta SQL con límites de seguridad y serialización JSON."""
+    """Execute a SQL query with read-only guardrails, row limits, and data masking."""
     cfg = get_config()
     effective_limit = (
         cfg.max_rows
@@ -515,9 +515,9 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
     else:
         statements = strip_comments_and_split_statements(sql_query or "")
         if not statements:
-            raise ValueError("La consulta SQL está vacía.")
+            raise ValueError("SQL query is empty.")
         if len(statements) > 1:
-            raise ValueError("Solo se permite ejecutar una sentencia SQL por llamada.")
+            raise ValueError("Only a single SQL statement is allowed per call.")
         clean_sql = statements[0]
 
     with session(read_only=cfg.read_only) as conn:
@@ -529,6 +529,7 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
                     "columns": [],
                     "row_count": cur.rowcount if cur.rowcount is not None else 0,
                     "truncated": False,
+                    "masked_columns": [],
                     "rows": [],
                 }
 
@@ -554,25 +555,25 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
 
 
 def collect_plan_warnings(node: dict[str, Any], warnings: list[str]) -> None:
-    """Recorre el árbol JSON de EXPLAIN para detectar Seq Scans costosos."""
+    """Walk the EXPLAIN JSON tree to flag potentially expensive Seq Scans."""
     if not isinstance(node, dict):
         return
     if node.get("Node Type") == "Seq Scan":
-        relation = node.get("Relation Name", "desconocida")
+        relation = node.get("Relation Name", "unknown")
         plan_rows = node.get("Plan Rows")
-        warnings.append(f"Seq Scan en tabla '{relation}' (filas estimadas: {plan_rows})")
+        warnings.append(f"Seq Scan on table '{relation}' (estimated rows: {plan_rows})")
     for child in node.get("Plans", []) or []:
         collect_plan_warnings(child, warnings)
 
 
 def explain_query(sql_query: str, analyze: bool = False) -> dict[str, Any]:
-    """Obtiene el plan de ejecución (`EXPLAIN FORMAT JSON`) para optimizar consultas."""
+    """Return the PostgreSQL execution plan (`EXPLAIN FORMAT JSON`) for query tuning."""
     cfg = get_config()
     clean_sql = validate_read_only_sql(sql_query, allowed_schemas=cfg.allowed_schemas)
     first_word = clean_sql.lstrip().split(None, 1)[0].upper()
     if first_word in {"EXPLAIN", "SHOW"}:
         raise ValueError(
-            "Pasa directamente la consulta SELECT, WITH o VALUES (sin prefijo EXPLAIN/SHOW)."
+            "Pass the SELECT, WITH, or VALUES query directly without the EXPLAIN/SHOW prefix."
         )
 
     explain_opts = (

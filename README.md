@@ -1,229 +1,226 @@
 # mcp-postgres
 
-Servidor **MCP** profesional para **PostgreSQL** (`mcp[cli]>=1.0,<2` con `FastMCP` + `psycopg` v3 + `psycopg_pool`), pensado para conectarse desde **`mcpo` (Open WebUI)**, clientes MCP (`streamable-http` / `stdio`) o desplegarse en **Docker / Dokploy / Traefik**.
+[![CI](https://github.com/NicolasVegaQ/mcp_lab/actions/workflows/ci.yml/badge.svg)](https://github.com/NicolasVegaQ/mcp_lab/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 
-## Estructura del proyecto
+Production-ready **PostgreSQL MCP server** (`mcp[cli]>=1.0,<2` with `FastMCP` + `psycopg` v3 + `psycopg_pool`), designed for **`mcpo` (Open WebUI)**, **Claude**, **ChatGPT**, **Gemini**, and **Docker / Dokploy / Traefik** deployments.
+
+## Project Structure
 
 ```text
-mcp_lab/
+mcp-postgres/
 ├── src/mcp_postgres/
-│   ├── __init__.py       # Versión del paquete
-│   ├── __main__.py       # Punto de entrada: python -m mcp_postgres
-│   ├── config.py         # Configuración tipada desde entorno / .env
-│   ├── security.py       # Fase 1: API Key, rate limiting, validación SQL y auditoría
-│   ├── db.py             # Pool resiliente, introspección básica y ejecución SQL
-│   ├── analytics.py      # Fases 2 y 3: inteligencia de datos y optimización DBA
-│   └── server.py         # FastMCP, /mcp, /health, SecurityMiddleware y registro de tools
+│   ├── __init__.py       # Package version
+│   ├── __main__.py       # Entry point: python -m mcp_postgres
+│   ├── config.py         # Typed configuration from env / .env
+│   ├── security.py       # API key auth, rate limiting, SQL guardrails, data masking, audit
+│   ├── db.py             # Resilient pool, schema discovery, and safe SQL execution
+│   ├── analytics.py      # Data intelligence (pg_stats, FKs) & DBA health/index tools
+│   └── server.py         # FastMCP, /mcp, /health, SecurityMiddleware, and tool registration
 ├── config/
-│   ├── mcpo.example.json           # Configuración lista para mcpo (HTTP y stdio)
-│   └── docker-compose.example.yml  # Stack de ejemplo: mcp-postgres + mcpo
-├── docs/                 # Capturas y guía de conexión para Claude, ChatGPT y Gemini
+│   ├── mcpo.example.json           # Ready-to-use mcpo config (HTTP and stdio)
+│   └── docker-compose.example.yml  # Example stack: mcp-postgres + mcpo
+├── docs/                 # Screenshots and step-by-step connection guide
 ├── tests/
-│   └── test_mcp_postgres.py        # Pruebas unitarias (config, SQL y tools)
-├── .env.example          # Plantilla de variables de entorno
-├── Dockerfile            # Imagen Python 3.12-slim no-root
-└── pyproject.toml        # Empaquetado estándar src-layout
+│   └── test_mcp_postgres.py        # Unit tests (config, security, SQL guardrails, tools)
+├── .github/workflows/ci.yml        # GitHub Actions CI (tests + Docker build)
+├── .env.example          # Environment variables template
+├── Dockerfile            # Non-root Python 3.12-slim image
+├── LICENSE               # MIT License
+├── SECURITY.md           # Vulnerability disclosure & hardening checklist
+├── CONTRIBUTING.md       # Contribution guidelines
+└── pyproject.toml        # Standard src-layout packaging
 ```
 
-## Tools expuestas
+## Exposed Tools (15)
 
-| Tool | Args | Descripción |
+### Core & Discovery
+| Tool | Args | Description |
 |---|---|---|
-| `db_health` | – | Estado de conexión, esquema por defecto, modo solo lectura, timeouts y versión de PostgreSQL |
-| `list_schemas` | `include_system=False` | Lista esquemas disponibles y su número de objetos |
-| `list_tables` | `schema=None`, `include_views=True` | Lista tablas/vistas del esquema (`SCHEMA_NAME` por defecto) con filas estimadas y tamaño |
-| `describe_table` | `table_name`, `schema=None` | Columnas, tipos, nulabilidad, defaults, PK/FK, restricciones e índices |
-| `search_schema` | `pattern`, `schema=None` | Busca tablas y columnas por coincidencia parcial (`ILIKE`) |
-| `get_sample_rows` | `table_name`, `schema=None`, `limit=5` | Muestra segura de filas (máximo 20) |
-| `execute_sql` | `sql`, `limit=None` | Ejecuta una consulta SQL (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES` en solo lectura) |
-| `explain_query` | `sql`, `analyze=False` | Plan de ejecución (`EXPLAIN FORMAT JSON`) y detección de `Seq Scan` |
-| `find_relationships` | `schema=None` | Descubre todas las claves foráneas (relaciones) del esquema |
-| `profile_table` | `table_name`, `schema=None` | Perfil estadístico instantáneo (`pg_stats`, tamaño, *dead tuples*) sin escanear |
-| `get_column_statistics` | `table_name`, `column_name`, `schema=None` | Estadísticas detalladas de columna: nulos, cardinalidad, valores frecuentes e histograma |
-| `get_business_context` | `schema=None` | Comentarios `COMMENT ON` de BD + archivo `BUSINESS_CONTEXT_PATH` si existe |
-| `analyze_db_health` | `schema=None` | Salud DBA: *cache hit ratio*, *dead tuples*, `Seq Scan`, índices sin uso y conexiones |
-| `get_slow_queries` | `limit=10`, `min_mean_ms=10.0` | Consultas lentas desde `pg_stat_statements` (si está instalada) |
-| `recommend_indexes` | `table_name=None`, `schema=None`, `sql=None` | Sugiere índices desde un plan SQL o analizando FKs sin índice y `Seq Scan` |
+| `db_health` | – | Connection status, default/allowed schemas, read-only mode, timeouts, and PostgreSQL version |
+| `list_schemas` | `include_system=False` | List available schemas (respecting `PG_ALLOWED_SCHEMAS`) |
+| `list_tables` | `schema=None`, `include_views=True` | List tables/views with estimated row counts (`reltuples`) and sizes |
+| `describe_table` | `table_name`, `schema=None` | Columns, types, nullability, defaults, PK/FK constraints, and indexes |
+| `search_schema` | `pattern`, `schema=None` | Case-insensitive (`ILIKE`) search across table and column names |
+| `get_sample_rows` | `table_name`, `schema=None`, `limit=5` | Bounded row sample (max 20) with automatic data masking |
+| `execute_sql` | `sql`, `limit=None` | Execute SQL (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES` in read-only mode) |
+| `explain_query` | `sql`, `analyze=False` | Execution plan (`EXPLAIN FORMAT JSON`) with automatic `Seq Scan` warnings |
 
-## Configuración por variables de entorno
-
-Copia `.env.example` a `.env` (`.env` está excluido en `.gitignore` y `.dockerignore`):
-
-| Variable | Default | Descripción |
+### Data Intelligence
+| Tool | Args | Description |
 |---|---|---|
-| `DATABASE_URL` | – | URL (`postgresql://...` o `postgresql+psycopg://...`). Tiene prioridad sobre `POSTGRES_*` |
-| `POSTGRES_HOST` | – | Host de PostgreSQL (requerido si no defines `DATABASE_URL`) |
-| `POSTGRES_PORT` | `5432` | Puerto de PostgreSQL |
-| `POSTGRES_DB` | `postgres` | Nombre de la base de datos |
-| `POSTGRES_USER` | `postgres` | Usuario de PostgreSQL |
-| `POSTGRES_PASSWORD` | `""` | Contraseña de PostgreSQL |
-| `SCHEMA_NAME` | `public` | Esquema por defecto (`search_path` y tools de descubrimiento) |
-| `PG_READ_ONLY` | `true` | Solo lectura (`SET LOCAL TRANSACTION READ ONLY` + validación SQL) |
-| `PG_ALLOWED_SCHEMAS` | *(vacío)* | Esquemas permitidos separados por coma (ej. `roc_esp_sop`) |
-| `PG_MASKED_COLUMNS` | `password,password_hash,secret,token,api_key,...` | Patrones de columnas a enmascarar con `***REDACTED***` (`none` para desactivar) |
-| `PG_AUDIT_LOG` | `true` | Registra auditoría JSON por cada llamada a tool |
-| `MCP_API_KEY` | *(vacío)* | Bearer token / `X-API-Key` para proteger `/mcp` (`/health` sigue público) |
-| `MCP_RATE_LIMIT_RPM` | `60` | Límite de peticiones por minuto por IP (`0` = desactivado) |
-| `BUSINESS_CONTEXT_PATH` | *(vacío)* | Ruta opcional a JSON/texto con contexto de negocio |
-| `PG_MAX_ROWS` | `100` | Límite de filas devueltas por `execute_sql` (máx. `1000`) |
-| `PG_STATEMENT_TIMEOUT_MS` | `15000` | Timeout máximo por consulta (ms) |
-| `PG_LOCK_TIMEOUT_MS` | `5000` | Timeout máximo esperando locks (ms) |
-| `PG_IDLE_IN_TX_TIMEOUT_MS` | `30000` | Timeout para transacciones inactivas (ms) |
-| `PG_POOL_MIN_SIZE` / `PG_POOL_MAX_SIZE` | `1` / `5` | Tamaño del pool de conexiones |
-| `PG_SSLMODE` | – | Modo SSL opcional (`prefer`, `require`, `disable`, etc.) |
-| `MCP_TRANSPORT` | `streamable-http` | `streamable-http`, `stdio` o `sse` |
-| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` | Host y puerto HTTP |
-| `MCP_ALLOWED_HOSTS` | *(loopback)* | Hostnames permitidos separados por coma (ej. `mcp-postgres,localhost,127.0.0.1`) |
+| `find_relationships` | `schema=None` | Discover all foreign-key relationships in a schema |
+| `profile_table` | `table_name`, `schema=None` | Instant table/column profile from `pg_stats` without scanning the table |
+| `get_column_statistics` | `table_name`, `column_name`, `schema=None` | Detailed `pg_stats` metrics: null fraction, cardinality, top values, histogram |
+| `get_business_context` | `schema=None` | Database `COMMENT ON` metadata + external `BUSINESS_CONTEXT_PATH` file |
 
-## Ejecución local y pruebas
+### DBA Optimization
+| Tool | Args | Description |
+|---|---|---|
+| `analyze_db_health` | `schema=None` | Cache hit ratio, dead tuples, Seq Scans, unused indexes, and connection states |
+| `get_slow_queries` | `limit=10`, `min_mean_ms=10.0` | Slowest queries from `pg_stat_statements` (if enabled) |
+| `recommend_indexes` | `table_name=None`, `schema=None`, `sql=None` | Index recommendations from an execution plan or unindexed FKs / Seq Scans |
+
+## Environment Variables
+
+Copy `.env.example` to `.env` (`.env` is excluded in `.gitignore` and `.dockerignore`):
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | – | Connection URI (`postgresql://...` or `postgresql+psycopg://...`). Overrides `POSTGRES_*` |
+| `POSTGRES_HOST` | – | PostgreSQL host (required if `DATABASE_URL` is unset) |
+| `POSTGRES_PORT` | `5432` | PostgreSQL port |
+| `POSTGRES_DB` | `postgres` | Database name |
+| `POSTGRES_USER` | `postgres` | Database user |
+| `POSTGRES_PASSWORD` | `""` | Database password |
+| `SCHEMA_NAME` | `public` | Default schema (`search_path` and discovery tools) |
+| `PG_READ_ONLY` | `true` | Enforce read-only mode (`SET LOCAL TRANSACTION READ ONLY` + SQL validation) |
+| `PG_ALLOWED_SCHEMAS` | *(empty)* | Comma-separated schema allowlist (e.g. `app_schema`) |
+| `PG_MASKED_COLUMNS` | `password,password_hash,secret,token,api_key,...` | Column name patterns redacted as `***REDACTED***` (`none` to disable) |
+| `PG_AUDIT_LOG` | `true` | Emit structured JSON audit logs per tool call |
+| `PG_MAX_ROWS` | `100` | Default max rows returned by `execute_sql` (hard cap `1000`) |
+| `PG_STATEMENT_TIMEOUT_MS` | `15000` | Per-query statement timeout (ms) |
+| `PG_LOCK_TIMEOUT_MS` | `5000` | Lock wait timeout (ms) |
+| `PG_IDLE_IN_TX_TIMEOUT_MS` | `30000` | Idle-in-transaction session timeout (ms) |
+| `PG_POOL_MIN_SIZE` / `PG_POOL_MAX_SIZE` | `1` / `5` | Connection pool bounds |
+| `PG_SSLMODE` | – | Optional SSL mode (`prefer`, `require`, `disable`, etc.) |
+| `BUSINESS_CONTEXT_PATH` | – | Optional JSON/text file with domain/business rules |
+| `MCP_TRANSPORT` | `streamable-http` | `streamable-http`, `stdio`, or `sse` |
+| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` | HTTP bind host and port |
+| `MCP_ALLOWED_HOSTS` | *(loopback)* | Comma-separated allowed hostnames (e.g. `mcp-postgres,localhost,127.0.0.1`) |
+| `MCP_API_KEY` | *(empty)* | Bearer token / `X-API-Key` for `/mcp` (`/health` stays public) |
+| `MCP_RATE_LIMIT_RPM` | `60` | Per-IP requests per minute limit (`0` = disabled) |
+
+## Local Setup & Tests
 
 ```bash
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 uv pip install -e .
-cp .env.example .env      # completa tus credenciales reales en .env
+cp .env.example .env      # fill in your real credentials in .env
 
 python -m unittest discover -s tests -v
-python -m mcp_postgres    # o: mcp-postgres
+python -m mcp_postgres    # or: mcp-postgres
 ```
 
-## Despliegue rápido (Dokploy / Docker)
+## Using with `mcpo` (Open WebUI)
 
-Las plataformas web (**Claude**, **ChatGPT** y **Gemini**) requieren una URL pública con **HTTPS** terminada en `/mcp` (`https://<tu-dominio>/mcp`).
+Ready-to-use templates are provided in [`config/mcpo.example.json`](config/mcpo.example.json) and [`config/docker-compose.example.yml`](config/docker-compose.example.yml):
 
-1. **Sube el repositorio** a Git (sin `.env`, ya excluido en `.gitignore` y `.dockerignore`).
-2. **Configura las variables en Dokploy → Environment** *(el contenedor no lee tu `.env` local)*:
-   ```env
-   MCP_HOST=0.0.0.0
-   MCP_PORT=8000
-   MCP_TRANSPORT=streamable-http
-   MCP_ALLOWED_HOSTS=mcp-postgres.tu-dominio.com
-
-   DATABASE_URL=postgresql+psycopg://usuario:password@host:5432/postgres
-   SCHEMA_NAME=tu_esquema
-
-   PG_READ_ONLY=true
-   PG_MAX_ROWS=100
-   PG_STATEMENT_TIMEOUT_MS=15000
-   PG_LOCK_TIMEOUT_MS=5000
-   PG_CONNECT_TIMEOUT=10
-   ```
-   > **Importante:** `MCP_ALLOWED_HOSTS` debe incluir el hostname exacto de tu dominio HTTPS (sin `https://` ni `/mcp`). Si no coincide, la protección anti DNS-rebinding rechazará las peticiones.
-3. **Verifica el puerto en Traefik / Dokploy:** el contenedor escucha por defecto en el puerto **`8000`** (o el valor de `MCP_PORT`). Asegúrate de que el dominio apunte a ese mismo puerto interno.
-4. **Haz Redeploy y valida el healthcheck:**
-   ```bash
-   curl -s https://<tu-dominio>/health
-   # Respuesta esperada: {"status":"ok"}
-   ```
-
----
-
-## Conectar con Claude
-
-### Paso 1 — Ir a Plugins
-En el menú lateral izquierdo, haz clic en **Plugins** y ubica el botón **Agregar ▾** arriba a la derecha.
-
-![Claude Paso 1 - Plugins](docs/step1-claude.png)
-
-### Paso 2 — Abrir conector personalizado
-Haz clic en **Agregar ▾** y selecciona **Agregar conector personalizado**.
-
-![Claude Paso 2 - Agregar conector personalizado](docs/step2-claude.png)
-
-### Paso 3 — Configurar el conector
-1. En **URL del servidor**, ingresa `https://<tu-dominio>/mcp` y haz clic en **Continuar**.
-
-![Claude Paso 3 - URL del servidor](docs/step3-claude.png)
-
-2. En la pantalla siguiente completa:
-   - **Nombre:** `postgres-mcp` *(o `PostgreSQL Solo Lectura`)*
-   - **Método de inicio de sesión:** **`Sin inicio de sesión (Detectado)`** *(el servidor no utiliza OAuth ni API key)*
-3. Haz clic en **Agregar**.
-
----
-
-## Conectar con ChatGPT (OpenAI)
-
-### Paso 1 — Ir a Complementos
-En el menú lateral izquierdo, selecciona **Complementos** y ubica el botón **Añadir ▾** arriba a la derecha.
-
-![ChatGPT Paso 1 - Complementos](docs/step1-chatgpt.png)
-
-### Paso 2 — Elegir servidor MCP personalizado
-Haz clic en **Añadir ▾** y selecciona **Añadir servidor MCP personalizado**.
-
-![ChatGPT Paso 2 - Añadir servidor MCP personalizado](docs/step2-chatgpt.png)
-
-### Paso 3 — Completar el formulario
-Llena los campos así:
-
-| Campo | Qué poner |
-|---|---|
-| **Icono (opcional)** | PNG cuadrado (>= 256×256 px, máx. 10 KB) |
-| **Nombre** | `mcp-postgres` |
-| **Descripción (opcional)** | `Servidor MCP de solo lectura para explorar esquemas, inspeccionar tablas, analizar planes de ejecución y consultar PostgreSQL.` |
-| **Conexión** | Selecciona **URL del servidor** y escribe `https://<tu-dominio>/mcp` |
-| **Autenticación** | Cambia `OAuth` por **Sin autenticación** |
-| **Confirmación** | Marca **"Lo entiendo y quiero continuar"** y guarda |
-
-![ChatGPT Paso 3 - Formulario de servidor MCP](docs/step3-chatgpt.png)
-
----
-
-## Conectar con Gemini
-
-### Paso 1 — Ir a Personalizar
-En el menú lateral izquierdo, haz clic en **Más (...)** y selecciona **Personalizar**.
-
-![Gemini Paso 1 - Personalizar](docs/step1-gemini.png)
-
-### Paso 2 — Abrir Conectores → + Personalizado
-En la pestaña **Conectores**, haz clic en el botón **+ Personalizado** arriba a la derecha.
-
-![Gemini Paso 2 - Conectores personalizado](docs/step2-gemini.png)
-
-### Paso 3 — Ingresar la URL del servidor MCP
-1. En **URL del servidor de MCP**, ingresa `https://<tu-dominio>/mcp` *(debe iniciar obligatoriamente con `https://`)*.
-2. Si abres **Ajustes adicionales (`Mostrar más`)**, deja el acceso **sin autenticación**.
-3. Haz clic en **Siguiente** y confirma para activar el conector.
-
-![Gemini Paso 3 - Conectarse a un servidor de MCP](docs/step3-gemini.png)
-
----
-
-## Primer prompt de verificación y solución de problemas
-
-Una vez conectado en cualquiera de las 3 IAs, prueba:
-
-> *"Ejecuta `db_health`, lista las tablas de mi esquema por defecto y muéstrame la estructura de la primera tabla."*
-
-| Síntoma | Causa probable | Solución |
-|---|---|---|
-| La IA dice que falta configuración de BD | El contenedor no tiene variables en Dokploy | Pega `DATABASE_URL` / `POSTGRES_*` y `SCHEMA_NAME` en **Dokploy → Environment** y haz **Redeploy** |
-| Error `421` / `Invalid Host` al conectar | El dominio no está en `MCP_ALLOWED_HOSTS` | Agrega tu dominio exacto en `MCP_ALLOWED_HOSTS` (sin `https://` ni `/mcp`) |
-| `502 Bad Gateway` en Traefik | Puerto de Traefik distinto a `MCP_PORT` | Asegúrate de que ambos usen `8000` (o el valor de `MCP_PORT`) |
-| La IA no encuentra el endpoint | Falta `/mcp` al final de la URL | Verifica que la URL termine exactamente en `/mcp` |
-
-*(También disponible como guía independiente en [`docs/README.md`](docs/README.md)).*
-
-## Uso con `mcpo` (Open WebUI)
-
-Tienes plantillas listas en [`config/mcpo.example.json`](config/mcpo.example.json) y [`config/docker-compose.example.yml`](config/docker-compose.example.yml):
-
-- **Modo Docker / `streamable-http`**:
+- **Docker / `streamable-http` mode**:
   ```bash
   docker compose -f config/docker-compose.example.yml up --build -d
   ```
-  `mcpo` queda disponible en `http://localhost:8080` conectado a `http://mcp-postgres:8000/mcp`.
+  `mcpo` is exposed at `http://localhost:8080` and connected to `http://mcp-postgres:8000/mcp`.
 
-- **Modo CLI `stdio`**:
+- **CLI `stdio` mode**:
   ```bash
   MCP_TRANSPORT=stdio uvx mcpo --port 8080 --server-type stdio -- .venv/bin/python -m mcp_postgres
   ```
 
-## Seguridad y estabilidad
+## Quick Deployment (Dokploy / Docker)
 
-- **Pool resiliente**: `check_connection`, reciclado (`max_idle`, `max_lifetime`), `connect_timeout` y `application_name="mcp-postgres"`.
-- **Protección contra bloqueos**: `statement_timeout`, `lock_timeout` e `idle_in_transaction_session_timeout` + `fetchmany` acotado.
-- **Solo lectura por defecto (`PG_READ_ONLY=true`)**: una sentencia por llamada (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES`) + `SET LOCAL TRANSACTION READ ONLY`.
-- **Sin fuga de secretos**: `/health` y `db_health` nunca exponen contraseñas ni DSN; el contenedor corre como usuario no-root `mcp`.
+Web AI platforms (**Claude**, **ChatGPT**, **Gemini**) require a public **HTTPS** URL ending in `/mcp` (`https://<your-domain>/mcp`).
+
+1. **Push your repository** to Git (without `.env`).
+2. **Set environment variables in Dokploy → Environment** *(the container does not read your local `.env`)*:
+   ```env
+   MCP_HOST=0.0.0.0
+   MCP_PORT=8000
+   MCP_TRANSPORT=streamable-http
+   MCP_ALLOWED_HOSTS=mcp-postgres.your-domain.com
+   MCP_API_KEY=replace_with_a_strong_random_token
+
+   DATABASE_URL=postgresql+psycopg://user:password@host:5432/postgres
+   SCHEMA_NAME=your_schema
+   PG_ALLOWED_SCHEMAS=your_schema
+   PG_READ_ONLY=true
+   ```
+3. **Verify the container port** in Dokploy/Traefik matches `MCP_PORT` (`8000` by default).
+4. **Redeploy and verify**:
+   ```bash
+   curl -s https://<your-domain>/health
+   # Expected: {"status":"ok"}
+   ```
+
+---
+
+## Connecting to Claude
+
+### Step 1 — Open Plugins
+In the left sidebar, click **Plugins** and locate **Add (`Agregar ▾`)** at the top right.
+
+![Claude Step 1 - Plugins](docs/step1-claude.png)
+
+### Step 2 — Add Custom Connector
+Click **Add (`Agregar ▾`)** → **Add custom connector (`Agregar conector personalizado`)**.
+
+![Claude Step 2 - Add custom connector](docs/step2-claude.png)
+
+### Step 3 — Configure the Connector
+1. In **Server URL (`URL del servidor`)**, enter `https://<your-domain>/mcp` and click **Continue (`Continuar`)**.
+
+![Claude Step 3 - Server URL](docs/step3-claude.png)
+
+2. On the next screen, set:
+   - **Name:** `mcp-postgres`
+   - **Authentication:** **API Key (`Clave de API`)** if `MCP_API_KEY` is set, or **No login (`Sin inicio de sesión`)** otherwise.
+3. Click **Add (`Agregar`)**.
+
+---
+
+## Connecting to ChatGPT (OpenAI)
+
+### Step 1 — Open Apps / Connectors (`Complementos`)
+In the left sidebar, select **Complementos** and locate **Add (`Añadir ▾`)** at the top right.
+
+![ChatGPT Step 1 - Complementos](docs/step1-chatgpt.png)
+
+### Step 2 — Add Custom MCP Server
+Click **Add (`Añadir ▾`)** → **Add custom MCP server (`Añadir servidor MCP personalizado`)**.
+
+![ChatGPT Step 2 - Add custom MCP server](docs/step2-chatgpt.png)
+
+### Step 3 — Fill Out the Form
+| Field | Value |
+|---|---|
+| **Icon (optional)** | Square PNG (>= 256×256 px, max 10 KB) |
+| **Name** | `mcp-postgres` |
+| **Description (optional)** | `Read-only PostgreSQL MCP server for schema discovery, table profiling, query plan analysis, and safe SQL querying.` |
+| **Connection** | **Server URL (`URL del servidor`)** → `https://<your-domain>/mcp` |
+| **Authentication** | **API Key / Bearer** if `MCP_API_KEY` is set, or **No authentication** otherwise |
+| **Confirmation** | Check **"I understand and want to continue"** and save |
+
+![ChatGPT Step 3 - Custom MCP Server Form](docs/step3-chatgpt.png)
+
+---
+
+## Connecting to Gemini
+
+### Step 1 — Open Customize (`Personalizar`)
+In the left sidebar, click **More (`Más ...`)** → **Customize (`Personalizar`)**.
+
+![Gemini Step 1 - Personalizar](docs/step1-gemini.png)
+
+### Step 2 — Open Connectors → + Custom (`+ Personalizado`)
+Under **Connectors (`Conectores`)**, click **+ Custom (`+ Personalizado`)** at the top right.
+
+![Gemini Step 2 - Connectors custom](docs/step2-gemini.png)
+
+### Step 3 — Enter the MCP Server URL
+1. In **MCP Server URL**, enter `https://<your-domain>/mcp` *(must start with `https://`)*.
+2. Under **Additional settings (`Mostrar más`)**, add your Bearer token if `MCP_API_KEY` is enabled.
+3. Click **Next (`Siguiente`)** and confirm.
+
+![Gemini Step 3 - Connect to MCP Server](docs/step3-gemini.png)
+
+---
+
+## Security & Stability
+
+- **Resilient pooling**: `check_connection`, connection recycling (`max_idle`, `max_lifetime`), `connect_timeout`, and `application_name="mcp-postgres"`.
+- **Lock & timeout protection**: `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, and bounded `fetchmany`.
+- **Read-only by default (`PG_READ_ONLY=true`)**: single-statement enforcement, blocked admin/file functions, `PG_ALLOWED_SCHEMAS` allowlist, and `SET LOCAL TRANSACTION READ ONLY`.
+- **Data masking & auditing**: `PG_MASKED_COLUMNS` redacts sensitive columns as `***REDACTED***`; structured JSON audit logs track every tool call.
+- **Zero secret leaks**: `/health` and `db_health` never expose credentials or DSNs; the container runs as non-root user `mcp`.

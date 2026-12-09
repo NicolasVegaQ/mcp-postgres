@@ -1,10 +1,19 @@
 [project]
 name = "mcp-postgres"
 version = "0.2.0"
-description = "Servidor MCP (streamable-http / stdio) para PostgreSQL compatible con mcpo, Open WebUI y Dokploy/Traefik."
+description = "Production-ready PostgreSQL MCP server (streamable-http / stdio) compatible with mcpo, Open WebUI, Claude, ChatGPT, and Gemini."
 readme = "README.md"
+license = { text = "MIT" }
 authors = [
     { name = "NicolasVegaQ", email = "venico222211@gmail.com" }
+]
+keywords = ["mcp", "postgresql", "mcpo", "open-webui", "fastmcp", "ai", "dba"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
 ]
 requires-python = ">=3.12"
 dependencies = [
@@ -23,4 +32,3 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-

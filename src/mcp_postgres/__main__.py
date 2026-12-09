@@ -1,4 +1,4 @@
-"""Permite ejecutar el servidor con `python -m mcp_postgres`."""
+"""Entry point for `python -m mcp_postgres`."""
 
 from mcp_postgres.server import main
 

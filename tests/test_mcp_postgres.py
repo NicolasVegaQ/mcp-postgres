@@ -1,4 +1,4 @@
-"""Pruebas unitarias para configuración, seguridad (Fase 1), SQL y tools (Fases 1-3)."""
+"""Unit tests for configuration, security controls, SQL guardrails, and MCP tools."""
 
 from __future__ import annotations
 
@@ -73,10 +73,10 @@ class SecurityAndSqlTests(unittest.TestCase):
             "roc_esp_sop",
         )
         with self.assertRaises(ValueError):
-            validate_schema_access("secop_datos", ("roc_esp_sop",))
+            validate_schema_access("other_schema", ("roc_esp_sop",))
         with self.assertRaises(ValueError):
             validate_read_only_sql(
-                "SELECT * FROM secop_datos.contratos",
+                "SELECT * FROM other_schema.records",
                 allowed_schemas=("roc_esp_sop",),
             )
 
@@ -150,16 +150,16 @@ class HttpSecurityAndServerTests(unittest.TestCase):
         )
         client = TestClient(build_http_app(cfg))
 
-        # /health siempre es público
+        # /health is always public
         health_resp = client.get("/health")
         self.assertEqual(health_resp.status_code, 200)
         self.assertEqual(health_resp.json(), {"status": "ok"})
 
-        # /mcp sin token debe responder 401
+        # /mcp without token returns 401
         unauth = client.post("/mcp", json={})
         self.assertEqual(unauth.status_code, 401)
 
-        # /mcp con token incorrecto debe responder 401
+        # /mcp with wrong token returns 401
         bad_auth = client.post(
             "/mcp", json={}, headers={"Authorization": "Bearer wrong-key"}
         )

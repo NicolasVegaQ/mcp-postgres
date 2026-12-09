@@ -1,4 +1,4 @@
-# Imagen base segura: Python 3.12 sobre Debian slim.
+# Secure base image: Python 3.12 on Debian slim.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -9,11 +9,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Usuario no-root para ejecutar el proceso.
+# Create a dedicated non-root user.
 RUN addgroup --system mcp \
     && adduser --system --ingroup mcp --no-create-home mcp
 
-# Instalar dependencias y el paquete mcp_postgres.
+# Install dependencies and the mcp_postgres package.
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 RUN pip install --no-cache-dir --upgrade pip \

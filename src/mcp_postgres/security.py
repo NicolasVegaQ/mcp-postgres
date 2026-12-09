@@ -1,4 +1,4 @@
-"""Seguridad Fase 1: autenticación API Key, rate limiting, validación SQL y auditoría."""
+"""Security controls: API key auth, rate limiting, SQL validation, data masking, and auditing."""
 
 from __future__ import annotations
 
@@ -42,7 +42,6 @@ _WRITE_KEYWORDS = frozenset(
         "COMMENT",
     }
 )
-# Funciones potencialmente peligrosas o de acceso a archivos/sistema en PostgreSQL.
 _BLOCKED_SQL_FUNCTIONS = frozenset(
     {
         "PG_READ_FILE",
@@ -62,7 +61,7 @@ _BLOCKED_SQL_FUNCTIONS = frozenset(
 
 
 class RateLimiter:
-    """Limitador de tasa por ventana deslizante (60 s), seguro para concurrencia."""
+    """Thread-safe 60-second sliding-window rate limiter."""
 
     def __init__(self, max_requests_per_minute: int) -> None:
         self.max_rpm = max(0, int(max_requests_per_minute))
@@ -70,7 +69,7 @@ class RateLimiter:
         self._buckets: dict[str, deque[float]] = {}
 
     def allow(self, key: str) -> tuple[bool, int]:
-        """Devuelve `(permitido, retry_after_segundos)`."""
+        """Return `(allowed, retry_after_seconds)`."""
         if self.max_rpm <= 0:
             return True, 0
 
@@ -89,9 +88,9 @@ class RateLimiter:
 
 
 class SecurityMiddleware:
-    """Middleware ASGI para proteger rutas MCP con API Key y rate limiting.
+    """ASGI middleware protecting MCP routes with API key auth and rate limiting.
 
-    Deja ``GET /health`` público para healthchecks de Docker/Dokploy.
+    Leaves ``GET /health`` public for Docker/Dokploy healthchecks.
     """
 
     def __init__(
@@ -124,7 +123,7 @@ class SecurityMiddleware:
             token = self._extract_token(headers)
             if not token or not hmac.compare_digest(token, self.api_key):
                 resp = JSONResponse(
-                    {"error": "Unauthorized", "detail": "API Key o Bearer token inválido."},
+                    {"error": "Unauthorized", "detail": "Invalid or missing API key."},
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer"},
                 )
@@ -138,7 +137,7 @@ class SecurityMiddleware:
             resp = JSONResponse(
                 {
                     "error": "Too Many Requests",
-                    "detail": f"Límite de {self.limiter.max_rpm} req/min excedido.",
+                    "detail": f"Rate limit of {self.limiter.max_rpm} req/min exceeded.",
                 },
                 status_code=429,
                 headers={"Retry-After": str(retry_after)},
@@ -158,20 +157,20 @@ class SecurityMiddleware:
 
 
 def validate_schema_access(schema: str, allowed_schemas: tuple[str, ...]) -> str:
-    """Valida que el esquema solicitado esté autorizado por `PG_ALLOWED_SCHEMAS`."""
+    """Ensure the requested schema is permitted by `PG_ALLOWED_SCHEMAS`."""
     clean = (schema or "").strip()
     if not clean:
-        raise ValueError("El nombre del esquema no puede estar vacío.")
+        raise ValueError("Schema name cannot be empty.")
     if allowed_schemas and clean not in allowed_schemas:
         raise ValueError(
-            f"Acceso denegado al esquema '{clean}'. "
-            f"Esquemas permitidos: {', '.join(allowed_schemas)}."
+            f"Access denied to schema '{clean}'. "
+            f"Allowed schemas: {', '.join(allowed_schemas)}."
         )
     return clean
 
 
 def strip_comments_and_split_statements(raw_sql: str) -> list[str]:
-    """Elimina comentarios SQL y divide por `;` fuera de cadenas o identificadores."""
+    """Strip SQL comments and split statements by `;` outside strings/identifiers."""
     statements: list[str] = []
     buf: list[str] = []
     i = 0
@@ -226,7 +225,7 @@ def strip_comments_and_split_statements(raw_sql: str) -> list[str]:
         if ch == "/" and i + 1 < n and raw_sql[i + 1] == "*":
             end = raw_sql.find("*/", i + 2)
             if end == -1:
-                raise ValueError("Comentario SQL sin cerrar (`/*`).")
+                raise ValueError("Unterminated SQL block comment (`/*`).")
             buf.append(" ")
             i = end + 2
             continue
@@ -269,7 +268,7 @@ def strip_comments_and_split_statements(raw_sql: str) -> list[str]:
 
 
 def _strip_string_literals(sql_text: str) -> str:
-    """Reemplaza literales `'...'` y `$$...$$` por espacios para analizar tokens seguros."""
+    """Replace `'...'` and `$$...$$` literals with spaces for safe token scanning."""
     cleaned = re.sub(r"\$([A-Za-z0-9_]*)\$.*?\$\1\$", " ", sql_text, flags=re.DOTALL)
     return re.sub(r"'(?:''|[^'])*'", " ", cleaned)
 
@@ -277,40 +276,37 @@ def _strip_string_literals(sql_text: str) -> str:
 def validate_read_only_sql(
     raw_sql: str, *, allowed_schemas: tuple[str, ...] = ()
 ) -> str:
-    """Valida que la consulta sea una única sentencia de solo lectura y sin accesos prohibidos."""
+    """Validate that `raw_sql` is a single read-only statement with no blocked access."""
     statements = strip_comments_and_split_statements(raw_sql or "")
     if not statements:
-        raise ValueError("La consulta SQL está vacía.")
+        raise ValueError("SQL query is empty.")
     if len(statements) > 1:
-        raise ValueError("Solo se permite ejecutar una sentencia SQL por llamada.")
+        raise ValueError("Only a single SQL statement is allowed per call.")
 
     stmt = statements[0]
     unquoted = _strip_string_literals(stmt)
     tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", unquoted.upper())
     if not tokens:
-        raise ValueError("No se encontró una sentencia SQL válida.")
+        raise ValueError("No valid SQL statement found.")
 
     first = tokens[0]
     if first not in _READ_ONLY_START_KEYWORDS:
         raise ValueError(
-            f"Sentencia {first!r} bloqueada en modo solo lectura. "
-            "Usa SELECT, WITH, EXPLAIN, SHOW o VALUES."
+            f"Statement {first!r} is blocked in read-only mode. "
+            "Use SELECT, WITH, EXPLAIN, SHOW, or VALUES."
         )
 
     if first == "EXPLAIN":
         for tok in tokens[1:]:
             if tok in _WRITE_KEYWORDS:
                 raise ValueError(
-                    f"EXPLAIN sobre sentencia de escritura ({tok}) bloqueado en modo solo lectura."
+                    f"EXPLAIN on write statement ({tok}) is blocked in read-only mode."
                 )
 
-    # Bloquear funciones administrativas / de lectura de archivos del SO.
     for fn in _BLOCKED_SQL_FUNCTIONS:
         if re.search(rf"\b{fn}\s*\(", unquoted, flags=re.IGNORECASE):
-            raise ValueError(f"La función {fn}() está bloqueada por seguridad.")
+            raise ValueError(f"Function {fn}() is blocked for security reasons.")
 
-    # Si PG_ALLOWED_SCHEMAS está configurado, verificar referencias explícitas schema.objeto
-    # en cláusulas FROM / JOIN / TABLE.
     if allowed_schemas:
         for match in re.finditer(
             r"\b(?:FROM|JOIN|TABLE)\s+(?:ONLY\s+)?([A-Za-z_\"][A-Za-z0-9_$\"]*)\s*\.",
@@ -320,7 +316,7 @@ def validate_read_only_sql(
             ref_schema = match.group(1).strip('"')
             if ref_schema not in allowed_schemas:
                 raise ValueError(
-                    f"Referencia al esquema '{ref_schema}' bloqueada por PG_ALLOWED_SCHEMAS."
+                    f"Reference to schema '{ref_schema}' is blocked by PG_ALLOWED_SCHEMAS."
                 )
 
     return stmt
@@ -334,7 +330,7 @@ def audit_tool_call(
     enabled: bool = True,
     detail: dict[str, Any] | None = None,
 ) -> None:
-    """Emite un registro de auditoría estructurado en formato JSON."""
+    """Emit a structured JSON audit log entry."""
     if not enabled:
         return
     payload: dict[str, Any] = {
@@ -349,7 +345,7 @@ def audit_tool_call(
 
 
 def is_masked_column(column_name: str, masked_patterns: tuple[str, ...]) -> bool:
-    """Indica si una columna coincide con algún patrón sensible de `PG_MASKED_COLUMNS`."""
+    """Return True if `column_name` matches any pattern in `PG_MASKED_COLUMNS`."""
     if not masked_patterns:
         return False
     col = column_name.strip().lower()
@@ -359,7 +355,7 @@ def is_masked_column(column_name: str, masked_patterns: tuple[str, ...]) -> bool
 def mask_rows(
     rows: list[dict[str, Any]], masked_patterns: tuple[str, ...]
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Enmascara columnas sensibles en filas devueltas al LLM sin alterar valores NULL."""
+    """Redact sensitive columns in returned rows while preserving NULL values."""
     if not rows or not masked_patterns:
         return rows, []
 

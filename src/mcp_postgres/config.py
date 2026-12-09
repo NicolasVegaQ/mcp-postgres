@@ -1,4 +1,4 @@
-"""Configuración centralizada desde variables de entorno (`.env`)."""
+"""Centralized configuration loaded from environment variables / `.env`."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ DEFAULT_MASKED_COLUMNS = (
 
 
 def env_bool(name: str, default: bool) -> bool:
-    """Lee un booleano desde el entorno con fallback seguro."""
+    """Read a boolean environment variable with a safe fallback."""
     raw = os.getenv(name, "").strip().lower()
     if not raw:
         return default
@@ -46,21 +46,21 @@ def env_bool(name: str, default: bool) -> bool:
         return True
     if raw in {"0", "false", "no", "off"}:
         return False
-    logger.warning("Valor booleano inválido para %s=%r; usando %s", name, raw, default)
+    logger.warning("Invalid boolean value for %s=%r; using %s", name, raw, default)
     return default
 
 
 def env_int(
     name: str, default: int, *, minimum: int = 1, maximum: int | None = None
 ) -> int:
-    """Lee un entero desde el entorno respetando límites mínimo y máximo."""
+    """Read an integer environment variable clamped to optional bounds."""
     raw = os.getenv(name, "").strip()
     if not raw:
         return default
     try:
         value = int(raw)
     except ValueError:
-        logger.warning("Valor entero inválido para %s=%r; usando %d", name, raw, default)
+        logger.warning("Invalid integer value for %s=%r; using %d", name, raw, default)
         return default
     if value < minimum:
         return minimum
@@ -70,12 +70,12 @@ def env_int(
 
 
 def env_csv(name: str) -> tuple[str, ...]:
-    """Lee una lista separada por comas desde el entorno."""
+    """Read a comma-separated list from an environment variable."""
     return tuple(item.strip() for item in os.getenv(name, "").split(",") if item.strip())
 
 
 def normalize_database_url(raw_url: str) -> str:
-    """Normaliza URLs estilo SQLAlchemy (`postgresql+psycopg://`) para `psycopg`."""
+    """Normalize SQLAlchemy-style URLs (`postgresql+psycopg://`) for `psycopg`."""
     url = raw_url.strip()
     for prefix in ("postgresql+psycopg://", "postgres+psycopg://", "postgres://"):
         if url.startswith(prefix):
@@ -85,7 +85,7 @@ def normalize_database_url(raw_url: str) -> str:
 
 @dataclass(frozen=True)
 class DbConfig:
-    """Configuración de conexión, pool y límites de seguridad de PostgreSQL."""
+    """PostgreSQL connection, pool, and safety configuration."""
 
     dsn: str
     default_schema: str
@@ -112,7 +112,7 @@ class DbConfig:
             host = os.getenv("POSTGRES_HOST", "").strip()
             if not host:
                 raise RuntimeError(
-                    "Falta configuración de base de datos: define DATABASE_URL o POSTGRES_HOST."
+                    "Missing database configuration: set DATABASE_URL or POSTGRES_HOST."
                 )
             port = env_int("POSTGRES_PORT", 5432, minimum=1, maximum=65535)
             dbname = os.getenv("POSTGRES_DB", "postgres").strip() or "postgres"
@@ -178,7 +178,7 @@ class DbConfig:
 
 @dataclass(frozen=True)
 class ServerConfig:
-    """Configuración de transporte HTTP/stdio y seguridad del servidor MCP."""
+    """HTTP/stdio transport and security configuration."""
 
     host: str
     port: int
@@ -194,7 +194,7 @@ class ServerConfig:
         transport = os.getenv("MCP_TRANSPORT", DEFAULT_TRANSPORT).strip().lower()
         if transport not in {"streamable-http", "stdio", "sse"}:
             logger.warning(
-                "MCP_TRANSPORT=%r inválido; usando %s", transport, DEFAULT_TRANSPORT
+                "Invalid MCP_TRANSPORT=%r; using %s", transport, DEFAULT_TRANSPORT
             )
             transport = DEFAULT_TRANSPORT
 
