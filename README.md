@@ -10,8 +10,10 @@ mcp_lab/
 │   ├── __init__.py       # Versión del paquete
 │   ├── __main__.py       # Punto de entrada: python -m mcp_postgres
 │   ├── config.py         # Configuración tipada desde entorno / .env
-│   ├── db.py             # Pool resiliente, guardrails SQL, introspección y consultas
-│   └── server.py         # FastMCP, /mcp, /health, seguridad HTTP y registro de tools
+│   ├── security.py       # Fase 1: API Key, rate limiting, validación SQL y auditoría
+│   ├── db.py             # Pool resiliente, introspección básica y ejecución SQL
+│   ├── analytics.py      # Fases 2 y 3: inteligencia de datos y optimización DBA
+│   └── server.py         # FastMCP, /mcp, /health, SecurityMiddleware y registro de tools
 ├── config/
 │   ├── mcpo.example.json           # Configuración lista para mcpo (HTTP y stdio)
 │   └── docker-compose.example.yml  # Stack de ejemplo: mcp-postgres + mcpo
@@ -34,7 +36,14 @@ mcp_lab/
 | `search_schema` | `pattern`, `schema=None` | Busca tablas y columnas por coincidencia parcial (`ILIKE`) |
 | `get_sample_rows` | `table_name`, `schema=None`, `limit=5` | Muestra segura de filas (máximo 20) |
 | `execute_sql` | `sql`, `limit=None` | Ejecuta una consulta SQL (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `VALUES` en solo lectura) |
-| `explain_query` | `sql`, `analyze=False` | Plan de ejecución (`EXPLAIN FORMAT JSON`) y detección de `Seq Scan` para optimizar consultas |
+| `explain_query` | `sql`, `analyze=False` | Plan de ejecución (`EXPLAIN FORMAT JSON`) y detección de `Seq Scan` |
+| `find_relationships` | `schema=None` | Descubre todas las claves foráneas (relaciones) del esquema |
+| `profile_table` | `table_name`, `schema=None` | Perfil estadístico instantáneo (`pg_stats`, tamaño, *dead tuples*) sin escanear |
+| `get_column_statistics` | `table_name`, `column_name`, `schema=None` | Estadísticas detalladas de columna: nulos, cardinalidad, valores frecuentes e histograma |
+| `get_business_context` | `schema=None` | Comentarios `COMMENT ON` de BD + archivo `BUSINESS_CONTEXT_PATH` si existe |
+| `analyze_db_health` | `schema=None` | Salud DBA: *cache hit ratio*, *dead tuples*, `Seq Scan`, índices sin uso y conexiones |
+| `get_slow_queries` | `limit=10`, `min_mean_ms=10.0` | Consultas lentas desde `pg_stat_statements` (si está instalada) |
+| `recommend_indexes` | `table_name=None`, `schema=None`, `sql=None` | Sugiere índices desde un plan SQL o analizando FKs sin índice y `Seq Scan` |
 
 ## Configuración por variables de entorno
 
@@ -50,6 +59,11 @@ Copia `.env.example` a `.env` (`.env` está excluido en `.gitignore` y `.dockeri
 | `POSTGRES_PASSWORD` | `""` | Contraseña de PostgreSQL |
 | `SCHEMA_NAME` | `public` | Esquema por defecto (`search_path` y tools de descubrimiento) |
 | `PG_READ_ONLY` | `true` | Solo lectura (`SET LOCAL TRANSACTION READ ONLY` + validación SQL) |
+| `PG_ALLOWED_SCHEMAS` | *(vacío)* | Esquemas permitidos separados por coma (ej. `roc_esp_sop`) |
+| `PG_AUDIT_LOG` | `true` | Registra auditoría JSON por cada llamada a tool |
+| `MCP_API_KEY` | *(vacío)* | Bearer token / `X-API-Key` para proteger `/mcp` (`/health` sigue público) |
+| `MCP_RATE_LIMIT_RPM` | `60` | Límite de peticiones por minuto por IP (`0` = desactivado) |
+| `BUSINESS_CONTEXT_PATH` | *(vacío)* | Ruta opcional a JSON/texto con contexto de negocio |
 | `PG_MAX_ROWS` | `100` | Límite de filas devueltas por `execute_sql` (máx. `1000`) |
 | `PG_STATEMENT_TIMEOUT_MS` | `15000` | Timeout máximo por consulta (ms) |
 | `PG_LOCK_TIMEOUT_MS` | `5000` | Timeout máximo esperando locks (ms) |

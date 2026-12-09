@@ -17,6 +17,7 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8000
 DEFAULT_TRANSPORT = "streamable-http"
 DEFAULT_MAX_REQUEST_BODY_SIZE = 1024 * 1024  # 1 MiB
+DEFAULT_RATE_LIMIT_RPM = 60
 
 DEFAULT_SCHEMA = "public"
 DEFAULT_MAX_ROWS = 100
@@ -59,6 +60,11 @@ def env_int(
     return value
 
 
+def env_csv(name: str) -> tuple[str, ...]:
+    """Lee una lista separada por comas desde el entorno."""
+    return tuple(item.strip() for item in os.getenv(name, "").split(",") if item.strip())
+
+
 def normalize_database_url(raw_url: str) -> str:
     """Normaliza URLs estilo SQLAlchemy (`postgresql+psycopg://`) para `psycopg`."""
     url = raw_url.strip()
@@ -74,7 +80,9 @@ class DbConfig:
 
     dsn: str
     default_schema: str
+    allowed_schemas: tuple[str, ...]
     read_only: bool
+    audit_log: bool
     max_rows: int
     statement_timeout_ms: int
     lock_timeout_ms: int
@@ -83,6 +91,7 @@ class DbConfig:
     pool_min_size: int
     pool_max_size: int
     sslmode: str | None
+    business_context_path: str | None
 
     @classmethod
     def from_env(cls) -> "DbConfig":
@@ -107,12 +116,19 @@ class DbConfig:
             dsn = f"postgresql://{auth}@{host}:{port}/{quote_plus(dbname)}"
 
         default_schema = os.getenv("SCHEMA_NAME", DEFAULT_SCHEMA).strip() or DEFAULT_SCHEMA
+        allowed = env_csv("PG_ALLOWED_SCHEMAS")
+        if allowed and default_schema not in allowed:
+            allowed = (default_schema, *allowed)
+
         sslmode = os.getenv("PG_SSLMODE", "").strip() or None
+        business_context_path = os.getenv("BUSINESS_CONTEXT_PATH", "").strip() or None
 
         return cls(
             dsn=dsn,
             default_schema=default_schema,
+            allowed_schemas=allowed,
             read_only=env_bool("PG_READ_ONLY", True),
+            audit_log=env_bool("PG_AUDIT_LOG", True),
             max_rows=env_int(
                 "PG_MAX_ROWS", DEFAULT_MAX_ROWS, minimum=1, maximum=ABSOLUTE_MAX_ROWS
             ),
@@ -137,6 +153,7 @@ class DbConfig:
             pool_min_size=env_int("PG_POOL_MIN_SIZE", 1, minimum=1, maximum=10),
             pool_max_size=env_int("PG_POOL_MAX_SIZE", 5, minimum=1, maximum=20),
             sslmode=sslmode,
+            business_context_path=business_context_path,
         )
 
 
@@ -147,7 +164,9 @@ class ServerConfig:
     host: str
     port: int
     transport: str
-    allowed_hosts: list[str]
+    allowed_hosts: tuple[str, ...]
+    api_key: str | None
+    rate_limit_rpm: int
     log_level: str
     max_request_body_size: int
 
@@ -160,17 +179,17 @@ class ServerConfig:
             )
             transport = DEFAULT_TRANSPORT
 
-        allowed_hosts = [
-            h.strip()
-            for h in os.getenv("MCP_ALLOWED_HOSTS", "").split(",")
-            if h.strip()
-        ]
+        api_key = os.getenv("MCP_API_KEY", "").strip() or None
 
         return cls(
             host=os.getenv("MCP_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST,
             port=env_int("MCP_PORT", DEFAULT_PORT, minimum=1, maximum=65535),
             transport=transport,
-            allowed_hosts=allowed_hosts,
+            allowed_hosts=env_csv("MCP_ALLOWED_HOSTS"),
+            api_key=api_key,
+            rate_limit_rpm=env_int(
+                "MCP_RATE_LIMIT_RPM", DEFAULT_RATE_LIMIT_RPM, minimum=0, maximum=10_000
+            ),
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
             max_request_body_size=DEFAULT_MAX_REQUEST_BODY_SIZE,
         )

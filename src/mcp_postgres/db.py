@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime
 import decimal
 import logging
-import re
 import threading
 import uuid
 from contextlib import contextmanager
@@ -17,35 +16,13 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from mcp_postgres.config import ABSOLUTE_MAX_ROWS, DbConfig
+from mcp_postgres.security import (
+    strip_comments_and_split_statements,
+    validate_read_only_sql,
+    validate_schema_access,
+)
 
 logger = logging.getLogger("mcp-postgres.db")
-
-_READ_ONLY_START_KEYWORDS = frozenset(
-    {"SELECT", "WITH", "EXPLAIN", "SHOW", "VALUES", "TABLE"}
-)
-_WRITE_KEYWORDS = frozenset(
-    {
-        "INSERT",
-        "UPDATE",
-        "DELETE",
-        "DROP",
-        "ALTER",
-        "TRUNCATE",
-        "CREATE",
-        "GRANT",
-        "REVOKE",
-        "COPY",
-        "CALL",
-        "DO",
-        "MERGE",
-        "VACUUM",
-        "REINDEX",
-        "CLUSTER",
-        "REFRESH",
-        "LOCK",
-        "COMMENT",
-    }
-)
 
 _pool_lock = threading.Lock()
 _pool: ConnectionPool | None = None
@@ -58,6 +35,12 @@ def get_config() -> DbConfig:
     if _config is None:
         _config = DbConfig.from_env()
     return _config
+
+
+def reset_config_cache() -> None:
+    """Reinicia la caché de configuración (útil en pruebas unitarias)."""
+    global _config
+    _config = None
 
 
 def _get_pool() -> ConnectionPool:
@@ -99,14 +82,21 @@ def close_pool() -> None:
             _pool = None
 
 
+def resolve_target_schema(schema: str | None = None) -> str:
+    """Resuelve el esquema objetivo y valida `PG_ALLOWED_SCHEMAS`."""
+    cfg = get_config()
+    target = (schema or cfg.default_schema).strip() or cfg.default_schema
+    return validate_schema_access(target, cfg.allowed_schemas)
+
+
 @contextmanager
-def _session(
+def session(
     *, read_only: bool | None = None, schema: str | None = None
 ) -> Iterator[psycopg.Connection]:
     """Abre una transacción configurada con `search_path`, timeouts y solo lectura."""
     cfg = get_config()
     effective_read_only = cfg.read_only if read_only is None else read_only
-    target_schema = (schema or cfg.default_schema).strip() or cfg.default_schema
+    target_schema = resolve_target_schema(schema)
 
     pool = _get_pool()
     with pool.connection() as conn:
@@ -115,7 +105,13 @@ def _session(
                 conn.execute("SET LOCAL TRANSACTION READ ONLY")
             conn.execute(f"SET LOCAL statement_timeout = {int(cfg.statement_timeout_ms)}")
             conn.execute(f"SET LOCAL lock_timeout = {int(cfg.lock_timeout_ms)}")
-            if target_schema == "public":
+
+            if cfg.allowed_schemas:
+                path_idents = sql.SQL(", ").join(
+                    sql.Identifier(s) for s in (target_schema, *cfg.allowed_schemas)
+                )
+                conn.execute(sql.SQL("SET LOCAL search_path TO {}").format(path_idents))
+            elif target_schema == "public":
                 conn.execute("SET LOCAL search_path TO public")
             else:
                 conn.execute(
@@ -126,7 +122,7 @@ def _session(
             yield conn
 
 
-def _to_json_safe(value: Any) -> Any:
+def to_json_safe(value: Any) -> Any:
     """Convierte tipos nativos de PostgreSQL/Python a valores serializables en JSON."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
@@ -141,144 +137,16 @@ def _to_json_safe(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return f"<bytes:{len(bytes(value))}>"
     if isinstance(value, list):
-        return [_to_json_safe(item) for item in value]
+        return [to_json_safe(item) for item in value]
     if isinstance(value, dict):
-        return {str(k): _to_json_safe(v) for k, v in value.items()}
+        return {str(k): to_json_safe(v) for k, v in value.items()}
     return str(value)
-
-
-def _strip_comments_and_split_statements(raw_sql: str) -> list[str]:
-    """Elimina comentarios SQL y divide por `;` fuera de cadenas o identificadores."""
-    statements: list[str] = []
-    buf: list[str] = []
-    i = 0
-    n = len(raw_sql)
-    in_single = False
-    in_double = False
-    dollar_tag: str | None = None
-
-    while i < n:
-        ch = raw_sql[i]
-
-        if dollar_tag is not None:
-            if raw_sql.startswith(dollar_tag, i):
-                buf.append(dollar_tag)
-                i += len(dollar_tag)
-                dollar_tag = None
-            else:
-                buf.append(ch)
-                i += 1
-            continue
-
-        if in_single:
-            buf.append(ch)
-            if ch == "'" and i + 1 < n and raw_sql[i + 1] == "'":
-                buf.append("'")
-                i += 2
-                continue
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-
-        if in_double:
-            buf.append(ch)
-            if ch == '"' and i + 1 < n and raw_sql[i + 1] == '"':
-                buf.append('"')
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-
-        if ch == "-" and i + 1 < n and raw_sql[i + 1] == "-":
-            newline = raw_sql.find("\n", i + 2)
-            if newline == -1:
-                break
-            buf.append("\n")
-            i = newline + 1
-            continue
-
-        if ch == "/" and i + 1 < n and raw_sql[i + 1] == "*":
-            end = raw_sql.find("*/", i + 2)
-            if end == -1:
-                raise ValueError("Comentario SQL sin cerrar (`/*`).")
-            buf.append(" ")
-            i = end + 2
-            continue
-
-        if ch == "'":
-            in_single = True
-            buf.append(ch)
-            i += 1
-            continue
-
-        if ch == '"':
-            in_double = True
-            buf.append(ch)
-            i += 1
-            continue
-
-        if ch == "$":
-            match = re.match(r"\$[A-Za-z0-9_]*\$", raw_sql[i:])
-            if match:
-                dollar_tag = match.group(0)
-                buf.append(dollar_tag)
-                i += len(dollar_tag)
-                continue
-
-        if ch == ";":
-            stmt = "".join(buf).strip()
-            if stmt:
-                statements.append(stmt)
-            buf.clear()
-            i += 1
-            continue
-
-        buf.append(ch)
-        i += 1
-
-    tail = "".join(buf).strip()
-    if tail:
-        statements.append(tail)
-    return statements
-
-
-def validate_read_only_sql(raw_sql: str) -> str:
-    """Valida que la consulta sea una única sentencia de solo lectura."""
-    statements = _strip_comments_and_split_statements(raw_sql or "")
-    if not statements:
-        raise ValueError("La consulta SQL está vacía.")
-    if len(statements) > 1:
-        raise ValueError("Solo se permite ejecutar una sentencia SQL por llamada.")
-
-    stmt = statements[0]
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", stmt.upper())
-    if not tokens:
-        raise ValueError("No se encontró una sentencia SQL válida.")
-
-    first = tokens[0]
-    if first not in _READ_ONLY_START_KEYWORDS:
-        raise ValueError(
-            f"Sentencia {first!r} bloqueada en modo solo lectura. "
-            "Usa SELECT, WITH, EXPLAIN, SHOW o VALUES."
-        )
-
-    if first == "EXPLAIN":
-        for tok in tokens[1:]:
-            if tok in _WRITE_KEYWORDS:
-                raise ValueError(
-                    f"EXPLAIN sobre sentencia de escritura ({tok}) bloqueado en modo solo lectura."
-                )
-
-    return stmt
 
 
 def check_connection() -> dict[str, Any]:
     """Verifica conectividad con PostgreSQL y devuelve metadatos seguros."""
     cfg = get_config()
-    with _session(read_only=True) as conn:
+    with session(read_only=True) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
@@ -297,6 +165,7 @@ def check_connection() -> dict[str, Any]:
         "user": row.get("user"),
         "current_schema": row.get("current_schema"),
         "default_schema": cfg.default_schema,
+        "allowed_schemas": list(cfg.allowed_schemas),
         "read_only": cfg.read_only,
         "max_rows": cfg.max_rows,
         "statement_timeout_ms": cfg.statement_timeout_ms,
@@ -306,7 +175,7 @@ def check_connection() -> dict[str, Any]:
 
 
 def list_schemas(include_system: bool = False) -> dict[str, Any]:
-    """Lista los esquemas disponibles en la base de datos."""
+    """Lista los esquemas disponibles (filtrados por `PG_ALLOWED_SCHEMAS` si aplica)."""
     cfg = get_config()
     query = """
         SELECT
@@ -323,7 +192,7 @@ def list_schemas(include_system: bool = False) -> dict[str, Any]:
         GROUP BY n.nspname, n.nspowner
         ORDER BY (n.nspname = %(default_schema)s) DESC, n.nspname ASC
     """
-    with _session(read_only=True) as conn:
+    with session(read_only=True) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 query,
@@ -339,14 +208,14 @@ def list_schemas(include_system: bool = False) -> dict[str, Any]:
             "is_default": r["schema_name"] == cfg.default_schema,
         }
         for r in rows
+        if not cfg.allowed_schemas or r["schema_name"] in cfg.allowed_schemas
     ]
     return {"default_schema": cfg.default_schema, "schemas": schemas}
 
 
 def list_tables(schema: str | None = None, include_views: bool = True) -> dict[str, Any]:
     """Lista tablas y vistas de un esquema con estimación de filas y tamaño."""
-    cfg = get_config()
-    target_schema = (schema or cfg.default_schema).strip() or cfg.default_schema
+    target_schema = resolve_target_schema(schema)
     relkinds = ("r", "p", "f", "v", "m") if include_views else ("r", "p", "f")
 
     query = """
@@ -369,7 +238,7 @@ def list_tables(schema: str | None = None, include_views: bool = True) -> dict[s
           AND c.relkind = ANY(%(relkinds)s)
         ORDER BY c.relname ASC
     """
-    with _session(read_only=True, schema=target_schema) as conn:
+    with session(read_only=True, schema=target_schema) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(query, {"schema": target_schema, "relkinds": list(relkinds)})
             rows = cur.fetchall()
@@ -396,10 +265,9 @@ def describe_table(table_name: str, schema: str | None = None) -> dict[str, Any]
     if not clean_table:
         raise ValueError("Debes indicar el nombre de la tabla (`table_name`).")
 
-    cfg = get_config()
-    target_schema = (schema or cfg.default_schema).strip() or cfg.default_schema
+    target_schema = resolve_target_schema(schema)
 
-    with _session(read_only=True, schema=target_schema) as conn:
+    with session(read_only=True, schema=target_schema) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
@@ -515,19 +383,29 @@ def search_schema(pattern: str, schema: str | None = None) -> dict[str, Any]:
         raise ValueError("Debes indicar un texto de búsqueda (`pattern`).")
 
     cfg = get_config()
-    target_schema = (schema or cfg.default_schema).strip() or cfg.default_schema
+    raw_schema = (schema or cfg.default_schema).strip() or cfg.default_schema
     like_pattern = f"%{clean_pattern}%"
 
-    with _session(read_only=True) as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
+    if raw_schema == "*":
+        if cfg.allowed_schemas:
+            schema_filter = "n.nspname = ANY(%(allowed)s)"
+        else:
             schema_filter = (
                 "n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') "
                 "AND n.nspname NOT LIKE 'pg_temp_%%'"
-                if target_schema == "*"
-                else "n.nspname = %(schema)s"
             )
-            params = {"pattern": like_pattern, "schema": target_schema}
+    else:
+        raw_schema = resolve_target_schema(raw_schema)
+        schema_filter = "n.nspname = %(schema)s"
 
+    params: dict[str, Any] = {
+        "pattern": like_pattern,
+        "schema": raw_schema,
+        "allowed": list(cfg.allowed_schemas),
+    }
+
+    with session(read_only=True) as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 f"""
                 SELECT
@@ -576,7 +454,7 @@ def search_schema(pattern: str, schema: str | None = None) -> dict[str, Any]:
             matching_columns = [dict(r) for r in cur.fetchall()]
 
     return {
-        "schema": target_schema,
+        "schema": raw_schema,
         "pattern": clean_pattern,
         "matching_tables": matching_tables,
         "matching_columns": matching_columns,
@@ -591,8 +469,7 @@ def get_sample_rows(
     if not clean_table:
         raise ValueError("Debes indicar el nombre de la tabla (`table_name`).")
 
-    cfg = get_config()
-    target_schema = (schema or cfg.default_schema).strip() or cfg.default_schema
+    target_schema = resolve_target_schema(schema)
     safe_limit = max(1, min(int(limit), 20))
 
     stmt = sql.SQL("SELECT * FROM {}.{} LIMIT %s").format(
@@ -600,14 +477,14 @@ def get_sample_rows(
         sql.Identifier(clean_table),
     )
 
-    with _session(read_only=True, schema=target_schema) as conn:
+    with session(read_only=True, schema=target_schema) as conn:
         with conn.cursor() as cur:
             cur.execute(stmt, (safe_limit,))
             columns = [desc.name for desc in (cur.description or [])]
             raw_rows = cur.fetchall()
 
     rows = [
-        {col: _to_json_safe(val) for col, val in zip(columns, row)}
+        {col: to_json_safe(val) for col, val in zip(columns, row)}
         for row in raw_rows
     ]
     return {
@@ -629,16 +506,18 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
     )
 
     if cfg.read_only:
-        clean_sql = validate_read_only_sql(sql_query)
+        clean_sql = validate_read_only_sql(
+            sql_query, allowed_schemas=cfg.allowed_schemas
+        )
     else:
-        statements = _strip_comments_and_split_statements(sql_query or "")
+        statements = strip_comments_and_split_statements(sql_query or "")
         if not statements:
             raise ValueError("La consulta SQL está vacía.")
         if len(statements) > 1:
             raise ValueError("Solo se permite ejecutar una sentencia SQL por llamada.")
         clean_sql = statements[0]
 
-    with _session(read_only=cfg.read_only) as conn:
+    with session(read_only=cfg.read_only) as conn:
         with conn.cursor() as cur:
             cur.execute(clean_sql)
             if cur.description is None:
@@ -657,7 +536,7 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
                 fetched = fetched[:effective_limit]
 
     rows = [
-        {col: _to_json_safe(val) for col, val in zip(columns, row)}
+        {col: to_json_safe(val) for col, val in zip(columns, row)}
         for row in fetched
     ]
     return {
@@ -669,27 +548,22 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
     }
 
 
-def _collect_plan_warnings(node: dict[str, Any], warnings: list[str]) -> None:
+def collect_plan_warnings(node: dict[str, Any], warnings: list[str]) -> None:
     """Recorre el árbol JSON de EXPLAIN para detectar Seq Scans costosos."""
     if not isinstance(node, dict):
         return
-    node_type = node.get("Node Type")
-    if node_type == "Seq Scan":
+    if node.get("Node Type") == "Seq Scan":
         relation = node.get("Relation Name", "desconocida")
         plan_rows = node.get("Plan Rows")
         warnings.append(f"Seq Scan en tabla '{relation}' (filas estimadas: {plan_rows})")
     for child in node.get("Plans", []) or []:
-        _collect_plan_warnings(child, warnings)
+        collect_plan_warnings(child, warnings)
 
 
 def explain_query(sql_query: str, analyze: bool = False) -> dict[str, Any]:
-    """Obtiene el plan de ejecución (`EXPLAIN FORMAT JSON`) para optimizar consultas.
-
-    Con `analyze=False` (por defecto) estima costos sin ejecutar la consulta.
-    Con `analyze=True` ejecuta `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` dentro de
-    una transacción de solo lectura con `statement_timeout` y rollback automático.
-    """
-    clean_sql = validate_read_only_sql(sql_query)
+    """Obtiene el plan de ejecución (`EXPLAIN FORMAT JSON`) para optimizar consultas."""
+    cfg = get_config()
+    clean_sql = validate_read_only_sql(sql_query, allowed_schemas=cfg.allowed_schemas)
     first_word = clean_sql.lstrip().split(None, 1)[0].upper()
     if first_word in {"EXPLAIN", "SHOW"}:
         raise ValueError(
@@ -701,7 +575,7 @@ def explain_query(sql_query: str, analyze: bool = False) -> dict[str, Any]:
     )
     explain_stmt = f"EXPLAIN ({explain_opts}) {clean_sql}"
 
-    with _session(read_only=True) as conn:
+    with session(read_only=True) as conn:
         with conn.cursor() as cur:
             cur.execute(explain_stmt)
             row = cur.fetchone()
@@ -711,7 +585,7 @@ def explain_query(sql_query: str, analyze: bool = False) -> dict[str, Any]:
     root_plan = top.get("Plan", {}) if isinstance(top, dict) else {}
 
     warnings: list[str] = []
-    _collect_plan_warnings(root_plan, warnings)
+    collect_plan_warnings(root_plan, warnings)
 
     return {
         "analyzed": analyze,
