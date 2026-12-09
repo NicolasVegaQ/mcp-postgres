@@ -21,7 +21,7 @@ dependencies = [
     "opentelemetry-api>=1.45.2,<2",
     "pglast>=8.0,<9",
     "psycopg[binary]>=3.2,<4",
-    "psycopg-pool>=3.2,<4",
+    "psycopg-pool>=3.3.3,<4",
     "python-dotenv>=1.0,<2",
 ]
 
