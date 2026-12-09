@@ -19,7 +19,7 @@ requires-python = ">=3.12"
 dependencies = [
     "mcp[cli]>=1.30,<2",
     "opentelemetry-api>=1.45.2,<2",
-    "pglast>=8.0,<9",
+    "pglast>=8.9,<9",
     "psycopg[binary]>=3.2,<4",
     "psycopg-pool>=3.2,<4",
     "python-dotenv>=1.0,<2",
