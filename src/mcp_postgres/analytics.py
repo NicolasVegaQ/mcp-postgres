@@ -11,7 +11,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from mcp_postgres import db
-from mcp_postgres.security import validate_read_only_sql
+from mcp_postgres.security import is_masked_column, validate_read_only_sql
 
 # ===========================================================================
 # Fase 2 — Inteligencia de datos
@@ -127,17 +127,20 @@ def profile_table(table_name: str, schema: str | None = None) -> dict[str, Any]:
                 """,
                 {"schema": target_schema, "table": clean_table},
             )
+            masked_patterns = db.get_config().masked_columns
             col_stats = []
             for r in cur.fetchall():
+                masked = is_masked_column(r["column_name"], masked_patterns)
                 col_stats.append(
                     {
                         "column_name": r["column_name"],
                         "null_pct": round(float(r["null_frac"] or 0.0) * 100.0, 2),
                         "avg_width_bytes": r["avg_width"],
                         "n_distinct": db.to_json_safe(r["n_distinct"]),
-                        "most_common_vals": r["most_common_vals_raw"],
+                        "most_common_vals": "***REDACTED***" if masked else r["most_common_vals_raw"],
                         "most_common_freqs": db.to_json_safe(r["most_common_freqs"]),
                         "correlation": db.to_json_safe(r["correlation"]),
+                        "masked": masked,
                     }
                 )
 
@@ -192,7 +195,12 @@ def get_column_statistics(
             f"No hay estadísticas en pg_stats para {target_schema}.{clean_table}.{clean_col}."
         )
 
-    return db.to_json_safe(dict(row))
+    result = db.to_json_safe(dict(row))
+    if is_masked_column(clean_col, db.get_config().masked_columns):
+        result["most_common_vals"] = "***REDACTED***"
+        result["histogram_bounds"] = "***REDACTED***"
+        result["masked"] = True
+    return result
 
 
 def get_business_context(schema: str | None = None) -> dict[str, Any]:

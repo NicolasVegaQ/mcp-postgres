@@ -26,6 +26,15 @@ DEFAULT_STATEMENT_TIMEOUT_MS = 15_000
 DEFAULT_LOCK_TIMEOUT_MS = 5_000
 DEFAULT_IDLE_IN_TX_TIMEOUT_MS = 30_000
 DEFAULT_CONNECT_TIMEOUT = 10
+DEFAULT_MASKED_COLUMNS = (
+    "password",
+    "password_hash",
+    "secret",
+    "token",
+    "api_key",
+    "access_token",
+    "refresh_token",
+)
 
 
 def env_bool(name: str, default: bool) -> bool:
@@ -92,6 +101,7 @@ class DbConfig:
     pool_max_size: int
     sslmode: str | None
     business_context_path: str | None
+    masked_columns: tuple[str, ...]
 
     @classmethod
     def from_env(cls) -> "DbConfig":
@@ -122,6 +132,14 @@ class DbConfig:
 
         sslmode = os.getenv("PG_SSLMODE", "").strip() or None
         business_context_path = os.getenv("BUSINESS_CONTEXT_PATH", "").strip() or None
+
+        raw_masked = os.getenv("PG_MASKED_COLUMNS", "").strip()
+        if raw_masked.lower() in {"none", "off", "false"}:
+            masked_columns: tuple[str, ...] = ()
+        elif raw_masked:
+            masked_columns = tuple(p.lower() for p in env_csv("PG_MASKED_COLUMNS"))
+        else:
+            masked_columns = DEFAULT_MASKED_COLUMNS
 
         return cls(
             dsn=dsn,
@@ -154,6 +172,7 @@ class DbConfig:
             pool_max_size=env_int("PG_POOL_MAX_SIZE", 5, minimum=1, maximum=20),
             sslmode=sslmode,
             business_context_path=business_context_path,
+            masked_columns=masked_columns,
         )
 
 

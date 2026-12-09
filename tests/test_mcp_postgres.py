@@ -11,6 +11,8 @@ from mcp_postgres.config import DbConfig, ServerConfig, normalize_database_url
 from mcp_postgres.db import explain_query
 from mcp_postgres.security import (
     RateLimiter,
+    is_masked_column,
+    mask_rows,
     validate_read_only_sql,
     validate_schema_access,
 )
@@ -91,6 +93,23 @@ class SecurityAndSqlTests(unittest.TestCase):
         allowed, retry_after = limiter.allow("1.2.3.4")
         self.assertFalse(allowed)
         self.assertGreaterEqual(retry_after, 1)
+
+    def test_data_masking_redacts_sensitive_columns(self) -> None:
+        patterns = ("password", "token", "phone")
+        self.assertTrue(is_masked_column("password_hash", patterns))
+        self.assertTrue(is_masked_column("client_phone", patterns))
+        self.assertFalse(is_masked_column("created_at", patterns))
+
+        rows = [
+            {"id": 1, "username": "ana", "password_hash": "abc123", "phone": None},
+            {"id": 2, "username": "luis", "password_hash": "xyz789", "phone": "300123"},
+        ]
+        masked, cols = mask_rows(rows, patterns)
+        self.assertEqual(cols, ["password_hash", "phone"])
+        self.assertEqual(masked[0]["password_hash"], "***REDACTED***")
+        self.assertIsNone(masked[0]["phone"])
+        self.assertEqual(masked[1]["phone"], "***REDACTED***")
+        self.assertEqual(masked[1]["username"], "luis")
 
 
 class HttpSecurityAndServerTests(unittest.TestCase):

@@ -60,6 +60,7 @@ Copia `.env.example` a `.env` (`.env` está excluido en `.gitignore` y `.dockeri
 | `SCHEMA_NAME` | `public` | Esquema por defecto (`search_path` y tools de descubrimiento) |
 | `PG_READ_ONLY` | `true` | Solo lectura (`SET LOCAL TRANSACTION READ ONLY` + validación SQL) |
 | `PG_ALLOWED_SCHEMAS` | *(vacío)* | Esquemas permitidos separados por coma (ej. `roc_esp_sop`) |
+| `PG_MASKED_COLUMNS` | `password,password_hash,secret,token,api_key,...` | Patrones de columnas a enmascarar con `***REDACTED***` (`none` para desactivar) |
 | `PG_AUDIT_LOG` | `true` | Registra auditoría JSON por cada llamada a tool |
 | `MCP_API_KEY` | *(vacío)* | Bearer token / `X-API-Key` para proteger `/mcp` (`/health` sigue público) |
 | `MCP_RATE_LIMIT_RPM` | `60` | Límite de peticiones por minuto por IP (`0` = desactivado) |

@@ -346,3 +346,33 @@ def audit_tool_call(
     if detail:
         payload.update(detail)
     audit_logger.info(json.dumps(payload, ensure_ascii=False, default=str))
+
+
+def is_masked_column(column_name: str, masked_patterns: tuple[str, ...]) -> bool:
+    """Indica si una columna coincide con algún patrón sensible de `PG_MASKED_COLUMNS`."""
+    if not masked_patterns:
+        return False
+    col = column_name.strip().lower()
+    return any(pattern in col for pattern in masked_patterns)
+
+
+def mask_rows(
+    rows: list[dict[str, Any]], masked_patterns: tuple[str, ...]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Enmascara columnas sensibles en filas devueltas al LLM sin alterar valores NULL."""
+    if not rows or not masked_patterns:
+        return rows, []
+
+    masked_cols = [col for col in rows[0].keys() if is_masked_column(col, masked_patterns)]
+    if not masked_cols:
+        return rows, []
+
+    masked_set = set(masked_cols)
+    redacted_rows = [
+        {
+            col: ("***REDACTED***" if col in masked_set and val is not None else val)
+            for col, val in row.items()
+        }
+        for row in rows
+    ]
+    return redacted_rows, masked_cols

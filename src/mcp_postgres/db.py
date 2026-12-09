@@ -17,6 +17,7 @@ from psycopg_pool import ConnectionPool
 
 from mcp_postgres.config import ABSOLUTE_MAX_ROWS, DbConfig
 from mcp_postgres.security import (
+    mask_rows,
     strip_comments_and_split_statements,
     validate_read_only_sql,
     validate_schema_access,
@@ -487,11 +488,13 @@ def get_sample_rows(
         {col: to_json_safe(val) for col, val in zip(columns, row)}
         for row in raw_rows
     ]
+    rows, masked_cols = mask_rows(rows, get_config().masked_columns)
     return {
         "schema": target_schema,
         "table_name": clean_table,
         "columns": columns,
         "row_count": len(rows),
+        "masked_columns": masked_cols,
         "rows": rows,
     }
 
@@ -539,11 +542,13 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
         {col: to_json_safe(val) for col, val in zip(columns, row)}
         for row in fetched
     ]
+    rows, masked_cols = mask_rows(rows, cfg.masked_columns)
     return {
         "read_only": cfg.read_only,
         "columns": columns,
         "row_count": len(rows),
         "truncated": truncated,
+        "masked_columns": masked_cols,
         "rows": rows,
     }
 
