@@ -1,5 +1,5 @@
 # Secure base image: Python 3.12 on Debian slim.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 LABEL org.opencontainers.image.title="mcp-postgres" \
       org.opencontainers.image.description="Production-ready PostgreSQL MCP server for mcpo, Open WebUI, Claude, ChatGPT, and Gemini" \
