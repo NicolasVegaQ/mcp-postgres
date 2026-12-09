@@ -17,19 +17,19 @@ classifiers = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "mcp[cli]>=1.30,<2",
-    "opentelemetry-api>=1.45.2,<2",
-    "pglast>=8.0,<9",
-    "psycopg[binary]>=3.2,<4",
-    "psycopg-pool>=3.2,<4",
-    "python-dotenv>=1.0,<2",
+    "mcp[cli]>=2.3.0,<3",
+    "opentelemetry-api>=1.46.1,<2",
+    "pglast>=8.9,<9",
+    "psycopg[binary]>=3.3.9,<4",
+    "psycopg-pool>=3.3.3,<4",
+    "python-dotenv>=1.2.4,<2",
 ]
 
 [project.scripts]
 mcp-postgres = "mcp_postgres.server:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
