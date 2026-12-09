@@ -1,6 +1,7 @@
 # mcp-postgres
 
-[![CI](https://github.com/NicolasVegaQ/mcp_lab/actions/workflows/ci.yml/badge.svg)](https://github.com/NicolasVegaQ/mcp_lab/actions/workflows/ci.yml)
+[![CI/CD](https://github.com/NicolasVegaQ/mcp-postgres/actions/workflows/ci.yml/badge.svg)](https://github.com/NicolasVegaQ/mcp-postgres/actions/workflows/ci.yml)
+[![GHCR](https://img.shields.io/badge/GHCR-mcp--postgres-blue?logo=docker)](https://github.com/NicolasVegaQ/mcp-postgres/pkgs/container/mcp-postgres)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 
@@ -89,8 +90,27 @@ Copy `.env.example` to `.env` (`.env` is excluded in `.gitignore` and `.dockerig
 | `MCP_TRANSPORT` | `streamable-http` | `streamable-http`, `stdio`, or `sse` |
 | `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` | HTTP bind host and port |
 | `MCP_ALLOWED_HOSTS` | *(loopback)* | Comma-separated allowed hostnames (e.g. `mcp-postgres,localhost,127.0.0.1`) |
-| `MCP_API_KEY` | *(empty)* | Bearer token / `X-API-Key` for `/mcp` (`/health` stays public) |
+| `MCP_API_KEY` | *(empty)* | Bearer token / `X-API-Key` for `/mcp` (required for non-loopback hosts) |
+| `MCP_ALLOW_UNAUTHENTICATED` | `false` | Explicit opt-in to run public HTTP without `MCP_API_KEY` |
+| `MCP_TRUST_PROXY` | `false` | Trust `X-Forwarded-For` for rate limiting when behind Traefik/Dokploy |
 | `MCP_RATE_LIMIT_RPM` | `60` | Per-IP requests per minute limit (`0` = disabled) |
+
+## Docker Installation (GHCR)
+
+Pre-built multi-arch images (`linux/amd64`, `linux/arm64`) are published to [GitHub Container Registry](https://github.com/NicolasVegaQ/mcp-postgres/pkgs/container/mcp-postgres):
+
+```bash
+# Latest stable release
+docker pull ghcr.io/nicolasvegaq/mcp-postgres:latest
+
+# Or development build from main
+docker pull ghcr.io/nicolasvegaq/mcp-postgres:edge
+
+# Run with your .env file
+docker run --rm --env-file .env -p 8000:8000 ghcr.io/nicolasvegaq/mcp-postgres:latest
+```
+
+See [`docs/RELEASING.md`](docs/RELEASING.md) for the semantic release workflow and deploying GHCR images in **Dokploy**.
 
 ## Local Setup & Tests
 
@@ -102,6 +122,13 @@ cp .env.example .env      # fill in your real credentials in .env
 
 python -m unittest discover -s tests -v
 python -m mcp_postgres    # or: mcp-postgres
+```
+
+To run PostgreSQL integration tests locally:
+
+```bash
+RUN_INTEGRATION_TESTS=1 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres \
+  python -m unittest tests/test_integration_postgres.py -v
 ```
 
 ## Using with `mcpo` (Open WebUI)
@@ -219,8 +246,8 @@ Under **Connectors (`Conectores`)**, click **+ Custom (`+ Personalizado`)** at t
 
 ## Security & Stability
 
-- **Resilient pooling**: `check_connection`, connection recycling (`max_idle`, `max_lifetime`), `connect_timeout`, and `application_name="mcp-postgres"`.
-- **Lock & timeout protection**: `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, and bounded `fetchmany`.
-- **Read-only by default (`PG_READ_ONLY=true`)**: single-statement enforcement, blocked admin/file functions, `PG_ALLOWED_SCHEMAS` allowlist, and `SET LOCAL TRANSACTION READ ONLY`.
-- **Data masking & auditing**: `PG_MASKED_COLUMNS` redacts sensitive columns as `***REDACTED***`; structured JSON audit logs track every tool call.
+- **Real PostgreSQL AST validation (`pglast`)**: parses queries with PostgreSQL's own C parser to block write CTEs (`WITH ... DELETE`), DDL, blocked admin/file functions, and disallowed schemas.
+- **Resilient pooling & server-side cursors**: `check_connection`, connection recycling (`max_idle`, `max_lifetime`), `connect_timeout`, `application_name="mcp-postgres"`, and server-side cursors for `SelectStmt` queries.
+- **Lock, timeout & precision protection**: `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, strict `PG_MAX_ROWS` enforcement, and exact `Decimal` string serialization.
+- **Data masking, auth & auditing**: mandatory `MCP_API_KEY` on public hosts, `PG_MASKED_COLUMNS` (including SQL alias detection), and structured JSON audit logs. For strict PII isolation, pair with PostgreSQL column-level `GRANT SELECT` (see [SECURITY.md](SECURITY.md)).
 - **Zero secret leaks**: `/health` and `db_health` never expose credentials or DSNs; the container runs as non-root user `mcp`.

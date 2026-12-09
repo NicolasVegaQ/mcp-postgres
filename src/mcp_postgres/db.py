@@ -17,8 +17,10 @@ from psycopg_pool import ConnectionPool
 
 from mcp_postgres.config import ABSOLUTE_MAX_ROWS, DbConfig
 from mcp_postgres.security import (
+    extract_masked_aliases,
+    is_select_like_sql,
     mask_rows,
-    strip_comments_and_split_statements,
+    parse_single_statement,
     validate_read_only_sql,
     validate_schema_access,
 )
@@ -132,7 +134,7 @@ def to_json_safe(value: Any) -> Any:
     if isinstance(value, datetime.timedelta):
         return str(value)
     if isinstance(value, decimal.Decimal):
-        return float(value) if value.is_finite() else str(value)
+        return str(value)
     if isinstance(value, uuid.UUID):
         return str(value)
     if isinstance(value, (bytes, bytearray, memoryview)):
@@ -500,12 +502,12 @@ def get_sample_rows(
 
 
 def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
-    """Execute a SQL query with read-only guardrails, row limits, and data masking."""
+    """Execute a SQL query with read-only guardrails, server-side cursor, row limits, and masking."""
     cfg = get_config()
     effective_limit = (
         cfg.max_rows
         if limit is None
-        else max(1, min(int(limit), ABSOLUTE_MAX_ROWS))
+        else max(1, min(int(limit), cfg.max_rows))
     )
 
     if cfg.read_only:
@@ -513,37 +515,48 @@ def execute_query(sql_query: str, limit: int | None = None) -> dict[str, Any]:
             sql_query, allowed_schemas=cfg.allowed_schemas
         )
     else:
-        statements = strip_comments_and_split_statements(sql_query or "")
-        if not statements:
-            raise ValueError("SQL query is empty.")
-        if len(statements) > 1:
-            raise ValueError("Only a single SQL statement is allowed per call.")
-        clean_sql = statements[0]
+        parse_single_statement(sql_query)
+        clean_sql = (sql_query or "").strip().rstrip(";").strip()
 
+    use_server_cursor = is_select_like_sql(clean_sql)
     with session(read_only=cfg.read_only) as conn:
-        with conn.cursor() as cur:
-            cur.execute(clean_sql)
-            if cur.description is None:
-                return {
-                    "read_only": cfg.read_only,
-                    "columns": [],
-                    "row_count": cur.rowcount if cur.rowcount is not None else 0,
-                    "truncated": False,
-                    "masked_columns": [],
-                    "rows": [],
-                }
+        if use_server_cursor:
+            cursor_name = f"mcp_{uuid.uuid4().hex[:12]}"
+            with conn.cursor(name=cursor_name) as cur:
+                cur.itersize = min(effective_limit + 1, 200)
+                cur.execute(clean_sql)
+                columns = [desc.name for desc in (cur.description or [])]
+                fetched = cur.fetchmany(effective_limit + 1)
+                truncated = len(fetched) > effective_limit
+                if truncated:
+                    fetched = fetched[:effective_limit]
+        else:
+            with conn.cursor() as cur:
+                cur.execute(clean_sql)
+                if cur.description is None:
+                    return {
+                        "read_only": cfg.read_only,
+                        "columns": [],
+                        "row_count": cur.rowcount if cur.rowcount is not None else 0,
+                        "truncated": False,
+                        "masked_columns": [],
+                        "rows": [],
+                    }
 
-            columns = [desc.name for desc in cur.description]
-            fetched = cur.fetchmany(effective_limit + 1)
-            truncated = len(fetched) > effective_limit
-            if truncated:
-                fetched = fetched[:effective_limit]
+                columns = [desc.name for desc in cur.description]
+                fetched = cur.fetchmany(effective_limit + 1)
+                truncated = len(fetched) > effective_limit
+                if truncated:
+                    fetched = fetched[:effective_limit]
 
     rows = [
         {col: to_json_safe(val) for col, val in zip(columns, row)}
         for row in fetched
     ]
-    rows, masked_cols = mask_rows(rows, cfg.masked_columns)
+    alias_masked = extract_masked_aliases(clean_sql, cfg.masked_columns)
+    rows, masked_cols = mask_rows(
+        rows, cfg.masked_columns, extra_masked_cols=alias_masked
+    )
     return {
         "read_only": cfg.read_only,
         "columns": columns,

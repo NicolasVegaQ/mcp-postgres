@@ -1,6 +1,6 @@
 [project]
 name = "mcp-postgres"
-version = "0.2.0"
+version = "0.3.0"
 description = "Production-ready PostgreSQL MCP server (streamable-http / stdio) compatible with mcpo, Open WebUI, Claude, ChatGPT, and Gemini."
 readme = "README.md"
 license = { text = "MIT" }
@@ -17,7 +17,9 @@ classifiers = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "mcp[cli]>=1.0,<2",
+    "mcp[cli]>=1.30,<2",
+    "opentelemetry-api>=1.45.2,<2",
+    "pglast>=8.0,<9",
     "psycopg[binary]>=3.2,<4",
     "psycopg-pool>=3.2,<4",
     "python-dotenv>=1.0,<2",

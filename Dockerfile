@@ -1,6 +1,11 @@
 # Secure base image: Python 3.12 on Debian slim.
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.title="mcp-postgres" \
+      org.opencontainers.image.description="Production-ready PostgreSQL MCP server for mcpo, Open WebUI, Claude, ChatGPT, and Gemini" \
+      org.opencontainers.image.source="https://github.com/NicolasVegaQ/mcp-postgres" \
+      org.opencontainers.image.licenses="MIT"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     MCP_HOST=0.0.0.0 \

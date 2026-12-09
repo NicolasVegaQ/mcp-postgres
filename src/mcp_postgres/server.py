@@ -17,7 +17,11 @@ from starlette.types import ASGIApp
 
 from mcp_postgres import analytics, db
 from mcp_postgres.config import DEFAULT_SCHEMA, ServerConfig
-from mcp_postgres.security import SecurityMiddleware, audit_tool_call
+from mcp_postgres.security import (
+    SecurityMiddleware,
+    audit_tool_call,
+    validate_public_auth_policy,
+)
 
 logger = logging.getLogger("mcp-postgres")
 T = TypeVar("T")
@@ -141,12 +145,19 @@ def build_server(server_cfg: ServerConfig | None = None) -> FastMCP:
 def build_http_app(server_cfg: ServerConfig | None = None) -> ASGIApp:
     """Build the ASGI/Starlette app protected by API key auth and rate limiting."""
     cfg = server_cfg or ServerConfig.from_env()
+    validate_public_auth_policy(
+        transport=cfg.transport,
+        allowed_hosts=cfg.allowed_hosts,
+        api_key=cfg.api_key,
+        allow_unauthenticated=cfg.allow_unauthenticated,
+    )
     mcp = build_server(cfg)
     base_app = mcp.sse_app() if cfg.transport == "sse" else mcp.streamable_http_app()
     return SecurityMiddleware(
         base_app,
         api_key=cfg.api_key,
         rate_limit_rpm=cfg.rate_limit_rpm,
+        trust_proxy=cfg.trust_proxy,
     )
 
 

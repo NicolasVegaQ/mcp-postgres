@@ -185,6 +185,8 @@ class ServerConfig:
     transport: str
     allowed_hosts: tuple[str, ...]
     api_key: str | None
+    allow_unauthenticated: bool
+    trust_proxy: bool
     rate_limit_rpm: int
     log_level: str
     max_request_body_size: int
@@ -206,6 +208,8 @@ class ServerConfig:
             transport=transport,
             allowed_hosts=env_csv("MCP_ALLOWED_HOSTS"),
             api_key=api_key,
+            allow_unauthenticated=env_bool("MCP_ALLOW_UNAUTHENTICATED", False),
+            trust_proxy=env_bool("MCP_TRUST_PROXY", False),
             rate_limit_rpm=env_int(
                 "MCP_RATE_LIMIT_RPM", DEFAULT_RATE_LIMIT_RPM, minimum=0, maximum=10_000
             ),

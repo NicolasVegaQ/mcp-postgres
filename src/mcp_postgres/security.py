@@ -1,46 +1,55 @@
-"""Security controls: API key auth, rate limiting, SQL validation, data masking, and auditing."""
+"""Security controls: API key auth, rate limiting, pglast SQL validation, data masking, and auditing."""
 
 from __future__ import annotations
 
 import hmac
 import json
 import logging
-import re
 import threading
 import time
 from collections import deque
 from typing import Any
 
+import pglast
+from pglast import ast
+from pglast.visitors import Visitor
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 audit_logger = logging.getLogger("mcp-postgres.audit")
 
-_READ_ONLY_START_KEYWORDS = frozenset(
-    {"SELECT", "WITH", "EXPLAIN", "SHOW", "VALUES", "TABLE"}
+_ALLOWED_TOP_LEVEL_NODES = (
+    ast.SelectStmt,
+    ast.ExplainStmt,
+    ast.VariableShowStmt,
 )
-_WRITE_KEYWORDS = frozenset(
-    {
-        "INSERT",
-        "UPDATE",
-        "DELETE",
-        "DROP",
-        "ALTER",
-        "TRUNCATE",
-        "CREATE",
-        "GRANT",
-        "REVOKE",
-        "COPY",
-        "CALL",
-        "DO",
-        "MERGE",
-        "VACUUM",
-        "REINDEX",
-        "CLUSTER",
-        "REFRESH",
-        "LOCK",
-        "COMMENT",
-    }
+_FORBIDDEN_AST_NODES = (
+    ast.InsertStmt,
+    ast.UpdateStmt,
+    ast.DeleteStmt,
+    ast.MergeStmt,
+    ast.CreateStmt,
+    ast.DropStmt,
+    ast.AlterTableStmt,
+    ast.TruncateStmt,
+    ast.CopyStmt,
+    ast.GrantStmt,
+    ast.DoStmt,
+    ast.CallStmt,
+    ast.TransactionStmt,
+    ast.LockStmt,
+    ast.VacuumStmt,
+    ast.ReindexStmt,
+    ast.ClusterStmt,
+    ast.RefreshMatViewStmt,
+    ast.CommentStmt,
+    ast.CreateFunctionStmt,
+    ast.CreateRoleStmt,
+    ast.AlterRoleStmt,
+    ast.CreateExtensionStmt,
+    ast.CreateSchemaStmt,
+    ast.ViewStmt,
+    ast.IndexStmt,
 )
 _BLOCKED_SQL_FUNCTIONS = frozenset(
     {
@@ -58,6 +67,27 @@ _BLOCKED_SQL_FUNCTIONS = frozenset(
         "DBLINK_EXEC",
     }
 )
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1", "testserver"})
+
+
+def validate_public_auth_policy(
+    *,
+    transport: str,
+    allowed_hosts: tuple[str, ...],
+    api_key: str | None,
+    allow_unauthenticated: bool,
+) -> None:
+    """Require `MCP_API_KEY` when non-loopback hosts are exposed unless explicitly opted out."""
+    if transport == "stdio" or api_key or allow_unauthenticated:
+        return
+    has_public_host = any(
+        h.split(":", 1)[0].lower() not in _LOOPBACK_HOSTS for h in allowed_hosts
+    )
+    if has_public_host:
+        raise RuntimeError(
+            "Public HTTP deployment requires MCP_API_KEY. "
+            "Set MCP_API_KEY or explicitly set MCP_ALLOW_UNAUTHENTICATED=true for testing."
+        )
 
 
 class RateLimiter:
@@ -99,9 +129,11 @@ class SecurityMiddleware:
         *,
         api_key: str | None = None,
         rate_limit_rpm: int = 60,
+        trust_proxy: bool = False,
     ) -> None:
         self.app = app
         self.api_key = api_key
+        self.trust_proxy = trust_proxy
         self.limiter = RateLimiter(rate_limit_rpm)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -131,7 +163,13 @@ class SecurityMiddleware:
                 return
 
         client_host = (scope.get("client") or ("unknown", 0))[0]
-        rate_key = headers.get("x-forwarded-for", client_host).split(",")[0].strip()
+        if self.trust_proxy and "x-forwarded-for" in headers:
+            # Take the right-most untrusted hop added by the reverse proxy.
+            forwarded = [p.strip() for p in headers["x-forwarded-for"].split(",") if p.strip()]
+            rate_key = forwarded[-1] if forwarded else client_host
+        else:
+            rate_key = client_host
+
         allowed, retry_after = self.limiter.allow(rate_key)
         if not allowed:
             resp = JSONResponse(
@@ -169,157 +207,103 @@ def validate_schema_access(schema: str, allowed_schemas: tuple[str, ...]) -> str
     return clean
 
 
-def strip_comments_and_split_statements(raw_sql: str) -> list[str]:
-    """Strip SQL comments and split statements by `;` outside strings/identifiers."""
-    statements: list[str] = []
-    buf: list[str] = []
-    i = 0
-    n = len(raw_sql)
-    in_single = False
-    in_double = False
-    dollar_tag: str | None = None
+class _ReadOnlyAstValidator(Visitor):
+    """Walks a pglast AST to block write statements, unsafe functions, and disallowed schemas."""
 
-    while i < n:
-        ch = raw_sql[i]
+    def __init__(self, allowed_schemas: tuple[str, ...]) -> None:
+        self.allowed_schemas = allowed_schemas
 
-        if dollar_tag is not None:
-            if raw_sql.startswith(dollar_tag, i):
-                buf.append(dollar_tag)
-                i += len(dollar_tag)
-                dollar_tag = None
-            else:
-                buf.append(ch)
-                i += 1
-            continue
+    def visit(self, ancestors, node) -> None:
+        if isinstance(node, _FORBIDDEN_AST_NODES):
+            raise ValueError(
+                f"Write or DDL statement ({type(node).__name__}) is blocked in read-only mode."
+            )
 
-        if in_single:
-            buf.append(ch)
-            if ch == "'" and i + 1 < n and raw_sql[i + 1] == "'":
-                buf.append("'")
-                i += 2
-                continue
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
+        if isinstance(node, ast.FuncCall) and node.funcname:
+            fn_name = str(node.funcname[-1].sval).upper()
+            if fn_name in _BLOCKED_SQL_FUNCTIONS:
+                raise ValueError(
+                    f"Function {fn_name}() is blocked for security reasons."
+                )
 
-        if in_double:
-            buf.append(ch)
-            if ch == '"' and i + 1 < n and raw_sql[i + 1] == '"':
-                buf.append('"')
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-
-        if ch == "-" and i + 1 < n and raw_sql[i + 1] == "-":
-            newline = raw_sql.find("\n", i + 2)
-            if newline == -1:
-                break
-            buf.append("\n")
-            i = newline + 1
-            continue
-
-        if ch == "/" and i + 1 < n and raw_sql[i + 1] == "*":
-            end = raw_sql.find("*/", i + 2)
-            if end == -1:
-                raise ValueError("Unterminated SQL block comment (`/*`).")
-            buf.append(" ")
-            i = end + 2
-            continue
-
-        if ch == "'":
-            in_single = True
-            buf.append(ch)
-            i += 1
-            continue
-
-        if ch == '"':
-            in_double = True
-            buf.append(ch)
-            i += 1
-            continue
-
-        if ch == "$":
-            match = re.match(r"\$[A-Za-z0-9_]*\$", raw_sql[i:])
-            if match:
-                dollar_tag = match.group(0)
-                buf.append(dollar_tag)
-                i += len(dollar_tag)
-                continue
-
-        if ch == ";":
-            stmt = "".join(buf).strip()
-            if stmt:
-                statements.append(stmt)
-            buf.clear()
-            i += 1
-            continue
-
-        buf.append(ch)
-        i += 1
-
-    tail = "".join(buf).strip()
-    if tail:
-        statements.append(tail)
-    return statements
+        if isinstance(node, ast.RangeVar) and node.schemaname and self.allowed_schemas:
+            schema_name = str(node.schemaname)
+            if schema_name not in self.allowed_schemas:
+                raise ValueError(
+                    f"Reference to schema '{schema_name}' is blocked by PG_ALLOWED_SCHEMAS."
+                )
 
 
-def _strip_string_literals(sql_text: str) -> str:
-    """Replace `'...'` and `$$...$$` literals with spaces for safe token scanning."""
-    cleaned = re.sub(r"\$([A-Za-z0-9_]*)\$.*?\$\1\$", " ", sql_text, flags=re.DOTALL)
-    return re.sub(r"'(?:''|[^'])*'", " ", cleaned)
+def parse_single_statement(raw_sql: str) -> ast.RawStmt:
+    """Parse SQL with PostgreSQL's real parser (`pglast`) and enforce a single statement."""
+    cleaned = (raw_sql or "").strip()
+    if not cleaned:
+        raise ValueError("SQL query is empty.")
+
+    try:
+        tree = pglast.parse_sql(cleaned)
+    except pglast.parser.ParseError as exc:
+        raise ValueError(f"Invalid SQL syntax: {exc}") from None
+
+    if not tree:
+        raise ValueError("SQL query is empty.")
+    if len(tree) > 1:
+        raise ValueError("Only a single SQL statement is allowed per call.")
+    return tree[0]
 
 
 def validate_read_only_sql(
     raw_sql: str, *, allowed_schemas: tuple[str, ...] = ()
 ) -> str:
-    """Validate that `raw_sql` is a single read-only statement with no blocked access."""
-    statements = strip_comments_and_split_statements(raw_sql or "")
-    if not statements:
-        raise ValueError("SQL query is empty.")
-    if len(statements) > 1:
-        raise ValueError("Only a single SQL statement is allowed per call.")
+    """Validate via `pglast` AST that `raw_sql` is a single safe read-only statement."""
+    raw_stmt = parse_single_statement(raw_sql)
+    stmt = raw_stmt.stmt
 
-    stmt = statements[0]
-    unquoted = _strip_string_literals(stmt)
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", unquoted.upper())
-    if not tokens:
-        raise ValueError("No valid SQL statement found.")
-
-    first = tokens[0]
-    if first not in _READ_ONLY_START_KEYWORDS:
+    if not isinstance(stmt, _ALLOWED_TOP_LEVEL_NODES):
         raise ValueError(
-            f"Statement {first!r} is blocked in read-only mode. "
+            f"Statement {type(stmt).__name__} is blocked in read-only mode. "
             "Use SELECT, WITH, EXPLAIN, SHOW, or VALUES."
         )
 
-    if first == "EXPLAIN":
-        for tok in tokens[1:]:
-            if tok in _WRITE_KEYWORDS:
-                raise ValueError(
-                    f"EXPLAIN on write statement ({tok}) is blocked in read-only mode."
-                )
+    _ReadOnlyAstValidator(allowed_schemas)(raw_stmt)
+    return (raw_sql or "").strip().rstrip(";").strip()
 
-    for fn in _BLOCKED_SQL_FUNCTIONS:
-        if re.search(rf"\b{fn}\s*\(", unquoted, flags=re.IGNORECASE):
-            raise ValueError(f"Function {fn}() is blocked for security reasons.")
 
-    if allowed_schemas:
-        for match in re.finditer(
-            r"\b(?:FROM|JOIN|TABLE)\s+(?:ONLY\s+)?([A-Za-z_\"][A-Za-z0-9_$\"]*)\s*\.",
-            unquoted,
-            flags=re.IGNORECASE,
-        ):
-            ref_schema = match.group(1).strip('"')
-            if ref_schema not in allowed_schemas:
-                raise ValueError(
-                    f"Reference to schema '{ref_schema}' is blocked by PG_ALLOWED_SCHEMAS."
-                )
+def is_select_like_sql(raw_sql: str) -> bool:
+    """Return True if the SQL statement is a `SelectStmt` (supports server-side cursors)."""
+    try:
+        raw_stmt = parse_single_statement(raw_sql)
+        return isinstance(raw_stmt.stmt, ast.SelectStmt)
+    except ValueError:
+        return False
 
-    return stmt
+
+def extract_masked_aliases(
+    raw_sql: str, masked_patterns: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Detect aliased output columns (e.g. `SELECT password_hash AS p`) that reference masked columns."""
+    if not masked_patterns:
+        return ()
+    try:
+        raw_stmt = parse_single_statement(raw_sql)
+    except ValueError:
+        return ()
+
+    aliases: list[str] = []
+
+    class _AliasFinder(Visitor):
+        def visit_ResTarget(self, ancestors, node: ast.ResTarget) -> None:
+            if isinstance(node.val, ast.ColumnRef) and node.val.fields:
+                last = node.val.fields[-1]
+                if isinstance(last, ast.String):
+                    col_name = str(last.sval)
+                    if is_masked_column(col_name, masked_patterns):
+                        out_name = str(node.name) if node.name else col_name
+                        if out_name not in aliases:
+                            aliases.append(out_name)
+
+    _AliasFinder()(raw_stmt)
+    return tuple(aliases)
 
 
 def audit_tool_call(
@@ -353,13 +337,21 @@ def is_masked_column(column_name: str, masked_patterns: tuple[str, ...]) -> bool
 
 
 def mask_rows(
-    rows: list[dict[str, Any]], masked_patterns: tuple[str, ...]
+    rows: list[dict[str, Any]],
+    masked_patterns: tuple[str, ...],
+    *,
+    extra_masked_cols: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Redact sensitive columns in returned rows while preserving NULL values."""
-    if not rows or not masked_patterns:
+    """Redact sensitive columns (and aliased references) while preserving NULL values."""
+    if not rows or (not masked_patterns and not extra_masked_cols):
         return rows, []
 
-    masked_cols = [col for col in rows[0].keys() if is_masked_column(col, masked_patterns)]
+    extra_set = {c.lower() for c in extra_masked_cols}
+    masked_cols = [
+        col
+        for col in rows[0].keys()
+        if is_masked_column(col, masked_patterns) or col.lower() in extra_set
+    ]
     if not masked_cols:
         return rows, []
 
